@@ -31,8 +31,6 @@ func ReadConfigFile(path string) ([]byte, bool, error) {
 	}
 	return data, true, nil
 }
-
-// WriteConfigFileAtomic 0700 目录 + 0600 同目录 temp + fsync + rename 原子写入。
 func WriteConfigFileAtomic(path string, data []byte) error {
 	trimmed := strings.TrimSpace(path)
 	if trimmed == "" {

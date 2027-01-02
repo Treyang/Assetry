@@ -1,20 +1,13 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { assetryClient } from '../api/client'
-
 type TooltipPos = 'right' | 'bottom' | 'top' | 'left'
-const props = defineProps<{ overlayActive?: boolean }>()
-const text = ref(''), visible = ref(false), pos = ref<TooltipPos>('top'), coords = ref({ left: 0, top: 0 }), tipRef = ref<HTMLElement | null>(null)
+const props = defineProps<{ overlayActive?: boolean }>(); const text = ref(''), visible = ref(false), pos = ref<TooltipPos>('top'), coords = ref({ left: 0, top: 0 }), tipRef = ref<HTMLElement | null>(null)
 let activeEl: HTMLElement | null = null, mo: MutationObserver | null = null, overlaySent = false
-
 function syncOverlay(show: boolean) {
   if (show && props.overlayActive && text.value) {
-    overlaySent = true
-    void assetryClient.setOverlayTooltip({ visible: true, text: text.value, x: coords.value.left, y: coords.value.top })
-  } else if (overlaySent) {
-    overlaySent = false
-    void assetryClient.setOverlayTooltip({ visible: false })
-  }
+    overlaySent = true; void assetryClient.setOverlayTooltip({ visible: true, text: text.value, x: coords.value.left, y: coords.value.top })
+  } else if (overlaySent) { overlaySent = false; void assetryClient.setOverlayTooltip({ visible: false }) }
 }
 function inferPos(el: HTMLElement): TooltipPos {
   const d = el.dataset.tooltipPos
@@ -24,34 +17,23 @@ function inferPos(el: HTMLElement): TooltipPos {
 function place(el: HTMLElement, tipEl: HTMLElement, preferred: TooltipPos) {
   const r = el.getBoundingClientRect(), tw = tipEl.offsetWidth || 48, th = tipEl.offsetHeight || 26, vw = window.innerWidth, vh = window.innerHeight, gap = 8, pad = 8
   const chosen: TooltipPos = preferred === 'right' && r.right + gap + tw > vw - pad ? 'left'
-    : preferred === 'left' && r.left - gap - tw < pad ? 'right'
-    : preferred === 'bottom' && r.bottom + gap + th > vh - pad ? 'top'
-    : preferred === 'top' && r.top - gap - th < pad ? 'bottom' : preferred
+    : preferred === 'left' && r.left - gap - tw < pad ? 'right' : preferred === 'bottom' && r.bottom + gap + th > vh - pad ? 'top' : preferred === 'top' && r.top - gap - th < pad ? 'bottom' : preferred
   const left = chosen === 'right' ? r.right + gap + 2 : chosen === 'left' ? r.left - gap - 2 - tw : r.left + (r.width - tw) / 2
-  const top = chosen === 'bottom' ? r.bottom + gap : chosen === 'top' ? r.top - gap - th : r.top + (r.height - th) / 2
-  pos.value = chosen
+  const top = chosen === 'bottom' ? r.bottom + gap : chosen === 'top' ? r.top - gap - th : r.top + (r.height - th) / 2; pos.value = chosen
   coords.value = { left: Math.round(Math.max(pad, Math.min(Math.max(pad, vw - tw - pad), left))), top: Math.round(Math.max(pad, Math.min(Math.max(pad, vh - th - pad), top))) }
 }
 async function showFor(el: HTMLElement) {
   if (el.getAttribute('aria-expanded') === 'true') { hide(); return }
-  const label = el.dataset.tooltip?.trim(); if (!label) { hide(); return }
-  activeEl = el; text.value = label; const preferred = inferPos(el); pos.value = preferred; visible.value = true
+  const label = el.dataset.tooltip?.trim(); if (!label) { hide(); return }; activeEl = el; text.value = label; const preferred = inferPos(el); pos.value = preferred; visible.value = true
   try { tipRef.value?.showPopover?.() } catch {}
   await nextTick()
-  if (activeEl === el && tipRef.value) {
-    place(el, tipRef.value, preferred)
-    syncOverlay(true)
-  }
+  if (activeEl === el && tipRef.value) { place(el, tipRef.value, preferred); syncOverlay(true) }
 }
 function hide() { activeEl = null; visible.value = false; syncOverlay(false); try { tipRef.value?.hidePopover?.() } catch {} }
-watch(() => Boolean(props.overlayActive), (active) => {
-  if (!active) syncOverlay(false)
-  else if (visible.value && activeEl && tipRef.value) { place(activeEl, tipRef.value, inferPos(activeEl)); syncOverlay(true) }
-})
+watch(() => Boolean(props.overlayActive), (active) => { if (!active) syncOverlay(false); else if (visible.value && activeEl && tipRef.value) { place(activeEl, tipRef.value, inferPos(activeEl)); syncOverlay(true) } })
 const findTarget = (node: EventTarget | null) => node instanceof Element ? node.closest<HTMLElement>('[data-tooltip]') : null
 const onPointerOver = (e: PointerEvent) => { const el = findTarget(e.target); if (!el) hide(); else if (el !== activeEl) void showFor(el) }
-const onPointerOut = (e: PointerEvent) => { if (activeEl && findTarget(e.relatedTarget) !== activeEl) hide() }
-const onFocusIn = (e: FocusEvent) => { const el = findTarget(e.target); if (el?.matches(':focus-visible')) void showFor(el) }
+const onPointerOut = (e: PointerEvent) => { if (activeEl && findTarget(e.relatedTarget) !== activeEl) hide() }; const onFocusIn = (e: FocusEvent) => { const el = findTarget(e.target); if (el?.matches(':focus-visible')) void showFor(el) }
 const onKeydown = (e: KeyboardEvent) => { if (e.key === 'Escape') hide() }
 const LISTENERS: [string, EventListener][] = [
   ['pointerover', onPointerOver as EventListener], ['pointerout', onPointerOut as EventListener], ['pointerdown', hide],

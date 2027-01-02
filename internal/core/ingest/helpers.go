@@ -48,21 +48,18 @@ func ExtractBodyForKind(kind model.AssetKind, p string, _ os.FileInfo) string {
 	b, _ := ReadBodyForKind(kind, p)
 	return b
 }
-func ReadBodyForKind(kind model.AssetKind, p string) (string, error) {
+func ReadBodyForKind(kind model.AssetKind, p string) (_ string, err error) {
+	defer catchErr(&err)
 	if !model.IsSearchableTextKind(kind) {
 		return "", nil
 	}
 	f, err := os.Open(p)
-	if err != nil {
-		return "", fmt.Errorf("打开文件失败: %w", err)
-	}
+	checkf(err, "打开文件失败")
 	defer f.Close()
 	const maxBody = 256 * 1024
 	limit := int64(pick(kind == model.AssetKindWeb, 4*1024*1024, maxBody+4))
 	b, err := io.ReadAll(io.LimitReader(f, limit))
-	if err != nil {
-		return "", fmt.Errorf("读取文件失败: %w", err)
-	}
+	checkf(err, "读取文件失败")
 	if kind == model.AssetKindWeb {
 		b = []byte(model.StripHTMLTags(string(b)))
 	}
@@ -164,16 +161,12 @@ func NormalizeExternalHTTPURL(raw string) (string, error) {
 	}
 	return u.String(), nil
 }
-
-// BrowserClipExternalID 是网页媒体按地址幂等的唯一外部标识来源：先归一化地址，避免同一媒体因写法差异重复建卡。
 func BrowserClipExternalID(rawURL string) string {
 	if normalized, err := NormalizeExternalHTTPURL(rawURL); err == nil && normalized != "" {
 		return "web:" + normalized
 	}
 	return ""
 }
-
-// ClipMediaID 将同一地址的收藏副本和普通收集分开去重。
 func ClipMediaID(in model.ExternalClipInput) string {
 	id := BrowserClipExternalID(in.URL)
 	if id == "" && in.Destination == "" {
@@ -184,8 +177,6 @@ func ClipMediaID(in model.ExternalClipInput) string {
 	}
 	return id
 }
-
-// ClipLinkExternalID 为平台收藏链接卡（如视频封面书签）生成按平台与原链接隔离的去重标识。
 func ClipLinkExternalID(in model.ExternalClipInput) string {
 	if in.Destination != "collection" {
 		return ""
@@ -204,7 +195,6 @@ func ClipLinkExternalID(in model.ExternalClipInput) string {
 	}
 	return "collection:" + model.PlatformForURL(source) + ":link:" + normalized
 }
-
 func SanitizeExternalFileName(raw, ext string) string {
 	base := strings.TrimSpace(path.Base(strings.ReplaceAll(raw, "\\", "/")))
 	stem := strings.Trim(FilenameSafeText(strings.TrimSuffix(base, path.Ext(base))), " ._")
@@ -376,7 +366,8 @@ func validateExternalImage(ticket *IngestTicket, data []byte, fileName, missingM
 	}
 	return ext, nil
 }
-func PrepareExternalMedia(ctx context.Context, ticket *IngestTicket, in model.ExternalClipInput) (*PreparedIngest, error) {
+func PrepareExternalMedia(ctx context.Context, ticket *IngestTicket, in model.ExternalClipInput) (_ *PreparedIngest, err error) {
+	defer catchErr(&err)
 	if ticket == nil {
 		return nil, model.ExternalErrorf(model.ExternalErrorDatabase, "收容票据缺失，本次未写入")
 	}
@@ -397,13 +388,8 @@ func PrepareExternalMedia(ctx context.Context, ticket *IngestTicket, in model.Ex
 		return nil, model.ExternalErrorf(model.ExternalErrorInvalidInput, "视频内容不是可识别的 MP4 / MOV / WebM 文件，未创建卡片")
 	}
 	mediaURL, err := NormalizeExternalHTTPURL(in.URL)
-	if err != nil {
-		return nil, err
-	}
-	sourceURL, err := NormalizeExternalHTTPURL(in.SourceURL)
-	if err != nil {
-		return nil, err
-	}
+	check(err)
+	sourceURL := must(NormalizeExternalHTTPURL(in.SourceURL))
 	title := CleanExternalTitle(in.Title)
 	meta := map[string]any{"kind": string(kind), "url": mediaURL, "source_url": sourceURL, "title": title}
 	externalID := ClipMediaID(in)
@@ -411,7 +397,6 @@ func PrepareExternalMedia(ctx context.Context, ticket *IngestTicket, in model.Ex
 		return prepareExternalMediaBytes(ioCtx, ticket, externalMediaPrepare{Kind: kind, externalImagePrepare: externalImagePrepare{Tags: NormalizeExternalTags(in.Tags), Bytes: in.ImageBytes, Ext: ext, RawName: SanitizeExternalFileName(in.FileName, ext), Title: title, Note: in.Note, URLColumn: pick(sourceURL != "", sourceURL, mediaURL), Source: model.ExternalSourceBrowserClip, ExternalID: externalID, Meta: meta}})
 	})
 }
-
 func supportedExternalVideo(ext string, data []byte) bool {
 	if len(data) >= 12 && string(data[4:8]) == "ftyp" {
 		brand := string(data[8:12])
@@ -419,40 +404,29 @@ func supportedExternalVideo(ext string, data []byte) bool {
 	}
 	return ext == ".webm" && len(data) >= 4 && string(data[:4]) == "\x1a\x45\xdf\xa3"
 }
-
-func PrepareExternalImage(ctx context.Context, ticket *IngestTicket, in model.ExternalClipInput) (*PreparedIngest, error) {
+func PrepareExternalImage(ctx context.Context, ticket *IngestTicket, in model.ExternalClipInput) (_ *PreparedIngest, err error) {
+	defer catchErr(&err)
 	ext, err := validateExternalImage(ticket, in.ImageBytes, in.FileName, "图片条目缺少图片字节：请让扩展重新下载原图后再提交（桌面端不会自行下载图片）")
-	if err != nil {
-		return nil, err
-	}
+	check(err)
 	imageURL, err := NormalizeExternalHTTPURL(in.URL)
-	if err != nil {
-		return nil, err
-	}
-	sourceURL, err := NormalizeExternalHTTPURL(in.SourceURL)
-	if err != nil {
-		return nil, err
-	}
+	check(err)
+	sourceURL := must(NormalizeExternalHTTPURL(in.SourceURL))
 	title := CleanExternalTitle(in.Title)
 	meta := map[string]any{"kind": "image", "url": imageURL, "source_url": sourceURL, "title": title}
 	return runExternalIngestPrepare(ctx, ticket, func(ioCtx context.Context) (*PreparedIngest, error) {
 		return prepareExternalImageBytes(ioCtx, ticket, externalImagePrepare{Bytes: in.ImageBytes, Ext: ext, RawName: SanitizeExternalFileName(in.FileName, ext), Title: title, Note: in.Note, URLColumn: pick(sourceURL != "", sourceURL, imageURL), Source: model.ExternalSourceBrowserClip, Meta: meta})
 	})
 }
-func PrepareExternalSyncImage(ctx context.Context, ticket *IngestTicket, item model.ExternalSyncItem) (*PreparedIngest, error) {
+func PrepareExternalSyncImage(ctx context.Context, ticket *IngestTicket, item model.ExternalSyncItem) (_ *PreparedIngest, err error) {
+	defer catchErr(&err)
 	var data []byte
 	var fileName, altText string
 	if item.Image != nil {
 		data, fileName, altText = item.Image.Bytes, item.Image.FileName, item.Image.AltText
 	}
 	ext, err := validateExternalImage(ticket, data, fileName, "未收到图片字节（inline_omitted 或下载失败），已跳过该图，不建空卡")
-	if err != nil {
-		return nil, err
-	}
-	urlCol, err := NormalizeExternalHTTPURL(item.URL)
-	if err != nil {
-		return nil, err
-	}
+	check(err)
+	urlCol := must(NormalizeExternalHTTPURL(item.URL))
 	imageTitle := strings.TrimSuffix(CleanExternalTitle(item.Name), filepath.Ext(item.Name))
 	if imageTitle == "" || model.IsAutoGeneratedXTitle(item.Name) {
 		if s := model.GeneratedXPostTitle(item, altText); s != "" {
@@ -638,3 +612,26 @@ const (
 	StateCommitting
 	StateAbandoned
 )
+
+type tryErr struct{ err error }
+
+func catchErr(errp *error) {
+	if r := recover(); r != nil {
+		if te, ok := r.(tryErr); ok {
+			*errp = te.err
+			return
+		}
+		panic(r)
+	}
+}
+func check(err error) {
+	if err != nil {
+		panic(tryErr{err})
+	}
+}
+func checkf(err error, format string, args ...any) {
+	if err != nil {
+		panic(tryErr{fmt.Errorf(format+": %w", append(args, err)...)})
+	}
+}
+func must[T any](v T, err error) T { check(err); return v }

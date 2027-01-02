@@ -1,8 +1,7 @@
-/* Pond 基础组件：重置、按钮、滑动开关、原生模态与系统色适配。 */
 :root { color-scheme: light dark; font-family: var(--ds-ui-font-family); font-size: var(--ds-text-body); line-height: var(--ds-leading-body); color: var(--ds-foreground-primary); background: var(--ds-background-primary); font-synthesis: none; -webkit-font-smoothing: antialiased; accent-color: var(--ds-accent); }
 @supports (corner-shape: superellipse(1.25)) {
-  :where(.card-media, .asset-card.is-list, .post-card, .post-thumb, .deck-card, .deck-face, .deck-media, .plugin-card, .recovery-card, .ctx-menu, .ctx-submenu, .btn, .icon-btn, .card-menu-btn, .badge, .doc-chip, dialog.assetry-dialog) { corner-shape: superellipse(1.25); }
-  :where(.island-panes, [style*='9999px'], .switch-track, .switch-track > *, .account-avatar, .profile-avatar, .avatar-tones i, .state-orbit, .status-dot, .bridge-dot, .select-check, .accent-dot) { corner-shape: round; }
+:where(.card-media, .asset-card.is-list, .post-card, .post-thumb, .deck-card, .deck-face, .deck-media, .plugin-card, .recovery-card, .ctx-menu, .ctx-submenu, .btn, .icon-btn, .card-menu-btn, .badge, .doc-chip, dialog.assetry-dialog) { corner-shape: superellipse(1.25); }
+:where(.island-panes, [style*='9999px'], .switch-track, .switch-track > *, .account-avatar, .profile-avatar, .avatar-tones i, .state-orbit, .status-dot, .bridge-dot, .select-check, .accent-dot) { corner-shape: round; }
 }
 *, *::before, *::after { box-sizing: border-box; }
 html:has(.app-shell), body:has(.app-shell), #app:has(.app-shell) { background: transparent; }
@@ -16,23 +15,11 @@ button, a, input, textarea, select, [tabindex] { --app-region: no-drag; -webkit-
 svg { display: block; }
 .scroller { scrollbar-width: thin; scrollbar-color: var(--ds-surface-tertiary) transparent; overscroll-behavior: contain; }
 @supports not (scrollbar-color: auto) {
-  .scroller { scrollbar-width: auto; } .scroller::-webkit-scrollbar { width: 8px; height: 8px; }
-  .scroller::-webkit-scrollbar-thumb { background: var(--ds-surface-tertiary); border-radius: var(--ds-radius-full); border: 2px solid transparent; background-clip: content-box; }
-  .scroller::-webkit-scrollbar-track { background: transparent; }
+.scroller { scrollbar-width: auto; } .scroller::-webkit-scrollbar { width: 8px; height: 8px; }
+.scroller::-webkit-scrollbar-thumb { background: var(--ds-surface-tertiary); border-radius: var(--ds-radius-full); border: 2px solid transparent; background-clip: content-box; }
+.scroller::-webkit-scrollbar-track { background: transparent; }
 }
-/* 叠在任意缩略图上的白字共用遮光底，未读到时长时不生成角标。 */
-.badge.is-format, .post-format, .media-time:not(:empty) {
-  background: var(--ds-media-background);
-  color: white;
-  border-radius: var(--ds-radius-sm);
-  padding: var(--ds-space-2xs) var(--ds-space-sm);
-  font-size: var(--ds-text-micro);
-  font-weight: var(--ds-weight-medium);
-  line-height: var(--ds-leading-micro);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  pointer-events: none;
-}
+.badge.is-format, .post-format, .media-time:not(:empty) { background: var(--ds-media-background); color: white; border-radius: var(--ds-radius-sm); padding: var(--ds-space-2xs) var(--ds-space-sm); font-size: var(--ds-text-micro); font-weight: var(--ds-weight-medium); line-height: var(--ds-leading-micro); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--ds-space-sm); min-height: var(--ds-size-md); padding: var(--ds-space-sm) var(--ds-space-lg); border-radius: var(--ds-radius-md); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 .semantic-toggle, .kind-label, .search-shell input, .theme-mode-control button, .preset-btn, .avatar-tones label { font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
@@ -66,26 +53,26 @@ dialog.assetry-dialog::backdrop { background: transparent; opacity: 0; overflow:
 dialog.assetry-dialog[open]::backdrop { background: var(--ds-scrim); opacity: 1; transition: opacity var(--ds-duration-backdrop) ease-out, background-color var(--ds-duration-backdrop) ease-out, display var(--ds-duration-backdrop), overlay var(--ds-duration-backdrop); transition-behavior: allow-discrete; }
 @starting-style { dialog.assetry-dialog[open]::backdrop { background: transparent; opacity: 0; } }
 @media (prefers-reduced-motion: no-preference) {
-  html:not([data-motion-paused='true']) :is(.btn, .nav-row, .settings-nav > button, .ctx-menu button, .ctx-submenu button, .vo-grid button, .doc-row, .source-link, .collapse-btn, .batch-bar button):active:not(:disabled) { transform: scale(.97); transition-duration: var(--ds-duration-press); transition-timing-function: ease-out; }
-  html:not([data-motion-paused='true']) :is(.icon-btn, .card-menu-btn, .row-action, .section-add-btn):active:not(:disabled) { transform: scale(.94); transition-duration: var(--ds-duration-press); transition-timing-function: ease-out; }
-  .btn { transition: transform var(--ds-duration-release) var(--ds-easing-spring-ui), background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
-  .icon-btn { transition: transform var(--ds-duration-release) var(--ds-easing-spring-ui), background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
+html:not([data-motion-paused='true']) :is(.btn, .nav-row, .settings-nav > button, .ctx-menu button, .ctx-submenu button, .vo-grid button, .doc-row, .source-link, .collapse-btn, .batch-bar button):active:not(:disabled) { transform: scale(.97); transition-duration: var(--ds-duration-press); transition-timing-function: ease-out; }
+html:not([data-motion-paused='true']) :is(.icon-btn, .card-menu-btn, .row-action, .section-add-btn):active:not(:disabled) { transform: scale(.94); transition-duration: var(--ds-duration-press); transition-timing-function: ease-out; }
+.btn { transition: transform var(--ds-duration-release) var(--ds-easing-spring-ui), background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
+.icon-btn { transition: transform var(--ds-duration-release) var(--ds-easing-spring-ui), background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 }
 @media (prefers-reduced-motion: reduce) {
-  dialog.assetry-dialog, dialog.assetry-dialog[open], dialog.assetry-dialog::backdrop, dialog.assetry-dialog[open]::backdrop { transform: none; transition-property: opacity, background-color, display, overlay; transition-duration: var(--ds-duration-fast); }
-  @starting-style { dialog.assetry-dialog[open] { transform: none; } }
+dialog.assetry-dialog, dialog.assetry-dialog[open], dialog.assetry-dialog::backdrop, dialog.assetry-dialog[open]::backdrop { transform: none; transition-property: opacity, background-color, display, overlay; transition-duration: var(--ds-duration-fast); }
+@starting-style { dialog.assetry-dialog[open] { transform: none; } }
 }
 html[data-motion-paused='true'] :is(dialog.assetry-dialog, dialog.assetry-dialog[open], dialog.assetry-dialog::backdrop, dialog.assetry-dialog[open]::backdrop) { transform: none; transition-property: opacity, background-color, display, overlay; transition-duration: var(--ds-duration-fast); }
 @supports not (transition-behavior: allow-discrete) {
-  @media (prefers-reduced-motion: no-preference) {
-    html:not([data-motion-paused='true']) dialog.assetry-dialog[open] { animation: dialog-enter var(--ds-duration-modal-in) var(--ds-easing-modal-in); }
-    dialog.assetry-dialog[open]::backdrop { animation: backdrop-enter var(--ds-duration-backdrop) ease-out; }
-  }
+@media (prefers-reduced-motion: no-preference) {
+html:not([data-motion-paused='true']) dialog.assetry-dialog[open] { animation: dialog-enter var(--ds-duration-modal-in) var(--ds-easing-modal-in); }
+dialog.assetry-dialog[open]::backdrop { animation: backdrop-enter var(--ds-duration-backdrop) ease-out; }
+}
 }
 @keyframes dialog-enter { from { opacity: 0; transform: translateY(8px) scale(.96); } }
 @keyframes backdrop-enter { from { opacity: 0; } }
 @media (forced-colors: active) {
-  .btn, .icon-btn, .asset-card, .post-card, .settings-card { border-color: ButtonText; }
-  .is-active, .is-selected { outline: 2px solid Highlight; }
-  dialog.assetry-dialog { border-color: CanvasText; }
+.btn, .icon-btn, .asset-card, .post-card, .settings-card { border-color: ButtonText; }
+.is-active, .is-selected { outline: 2px solid Highlight; }
+dialog.assetry-dialog { border-color: CanvasText; }
 }

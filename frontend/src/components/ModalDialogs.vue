@@ -8,30 +8,24 @@ import IconSvg from './IconSvg.vue'
 export interface PendingDeleteConfirm { itemIds: string[]; pendingTitle?: string; pendingCount?: number; message?: string }
 const props = defineProps<{ addMountOpen: boolean; createNoteOpen: boolean; deleteConfirm: PendingDeleteConfirm | null; mounts: MountDTO[]; defaultMountUid: string; libraryReadOnly: boolean; initialJournal?: boolean }>()
 const emit = defineEmits<{
-  'close-add-mount': []; 'submit-create-workspace': [payload: { name: string; parentDir?: string; capability: MountCapability }]
-  'submit-add-mount': [payload: { path: string; name?: string; capability: MountCapability }]
+  'close-add-mount': []; 'submit-create-workspace': [payload: { name: string; parentDir?: string; capability: MountCapability }]; 'submit-add-mount': [payload: { path: string; name?: string; capability: MountCapability }]
   'close-create-note': []; 'submit-create-note': [payload: { mountUid?: string; title: string; body: string; tags: string[]; journalToday: boolean }]
   'close-delete-confirm': []; 'confirm-delete': [itemIds: string[]]; toast: [message: string]
 }>()
-const mountDialog = useNativeDialog(() => props.addMountOpen), noteDialog = useNativeDialog(() => props.createNoteOpen)
-const deleteDialog = useNativeDialog(() => props.deleteConfirm !== null)
+const mountDialog = useNativeDialog(() => props.addMountOpen), noteDialog = useNativeDialog(() => props.createNoteOpen); const deleteDialog = useNativeDialog(() => props.deleteConfirm !== null)
 const mountTab = ref<'create' | 'attach'>('create'), workspaceName = ref(''), workspaceParent = ref(''), attachPath = ref(''), attachName = ref(''), capability = ref<MountCapability>('read_write')
-const title = ref(''), body = ref(''), tags = ref(''), noteMount = ref(''), journalToday = ref(false)
-const writableMounts = computed(() => writableAssetMounts(props.mounts))
+const title = ref(''), body = ref(''), tags = ref(''), noteMount = ref(''), journalToday = ref(false); const writableMounts = computed(() => writableAssetMounts(props.mounts))
 const dlgTabsRef = ref<HTMLElement | null>(null), dlgTabsPillStyle = ref<Record<string, string> | null>(null)
-
 async function measureDlgTabsPill() {
   const c = dlgTabsRef.value
   if (!c || !props.addMountOpen) { dlgTabsPillStyle.value = null; return }
-  await nextTick()
-  const active = c.querySelector<HTMLElement>('button[aria-pressed="true"]')
+  await nextTick(); const active = c.querySelector<HTMLElement>('button[aria-pressed="true"]')
   dlgTabsPillStyle.value = active && active.offsetWidth > 0 ? { width: `${active.offsetWidth}px`, height: `${active.offsetHeight}px`, transform: `translateX(${active.offsetLeft}px)`, top: `${active.offsetTop}px` } : null
 }
 watch(mountTab, () => void measureDlgTabsPill())
 watch(() => props.addMountOpen, (open) => { if (open) { mountTab.value = 'create'; workspaceName.value = ''; workspaceParent.value = ''; attachPath.value = ''; attachName.value = ''; capability.value = 'read_write'; void measureDlgTabsPill() } })
 watch(() => props.createNoteOpen, (open) => { if (open) { title.value = ''; body.value = ''; tags.value = ''; journalToday.value = Boolean(props.initialJournal); noteMount.value = writableMounts.value.some((m) => m.uid === props.defaultMountUid) ? props.defaultMountUid : writableMounts.value[0]?.uid ?? '' } })
 onMounted(() => void measureDlgTabsPill())
-
 async function pick(target: 'workspace' | 'attach') {
   try { const path = await assetryClient.pickDirectory(target === 'attach' ? '选择要挂载的文件夹' : '选择工作区父目录'); if (path) { if (target === 'attach') attachPath.value = path; else workspaceParent.value = path } }
   catch (err) { emit('toast', err instanceof Error ? err.message : '选择目录失败') }
@@ -42,8 +36,7 @@ function submitMount() {
 }
 function onMountTabKeydown(ev: KeyboardEvent) {
   if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return
-  ev.preventDefault(); mountTab.value = mountTab.value === 'create' ? 'attach' : 'create'
-  void nextTick(() => dlgTabsRef.value?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus())
+  ev.preventDefault(); mountTab.value = mountTab.value === 'create' ? 'attach' : 'create'; void nextTick(() => dlgTabsRef.value?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus())
 }
 function submitNote() {
   if (!journalToday.value && !title.value.trim() && !body.value.trim()) return

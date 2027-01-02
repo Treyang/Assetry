@@ -210,7 +210,6 @@ func PrepareHubStructure(loc LibraryLocation) (err error) {
 	guardf(strings.TrimSpace(loc.RootPath) == "", "数据目录路径为空")
 	guardf(IsPathUnderICloudDrive(loc.RootPath), "数据目录不能位于 iCloud Drive 下（云端同步会导致 SQLite 索引损坏）: %s", loc.RootPath)
 	checkf(os.MkdirAll(loc.RootPath, 0o755), "创建数据目录失败")
-	// 统一数据目录的「全部」兜底目录是 files/；旧库的 收件箱/ 由迁移逻辑并入，初始化阶段不再创建。
 	return prepareAndVerifyDirs(loc, []namedDir{{loc.MetaDirPath(), MetaDirName}, {loc.ThumbsDirPath(), "thumbs"}, {loc.BackupsDirPath(), "backups"}, {loc.SnapshotsDirPath(), "snapshots"}, {loc.TmpDirPath(), "tmp"}, {loc.FilesDirPath(), FilesDirName}, {loc.ScreenshotsDirPath(), ScreenshotsDirName}, {loc.WorkspacesDirPath(), WorkspacesDirName}, {filepath.Join(loc.RootPath, CollectionsDirName), CollectionsDirName}, {loc.CollectionsMediaDirPath(), filepath.Join(CollectionsDirName, CollectionsMediaSubdirName)}}, "初始化数据目录")
 }
 func ensureRealDirWithinLibrary(loc LibraryLocation, path, label, action string) (err error) {
@@ -366,9 +365,6 @@ func validateMountCandidate(rawPath, dataDir string, existingRoots []string, pro
 	}
 	return MountValidationResult{RealRootPath: realRoot, DisplayName: name, Dev: dev, Inode: inode, Writable: writable, InICloudDrive: IsPathUnderICloudDrive(realRoot)}, nil
 }
-
-// isSystemHubDir 判定 realRoot 是否为数据目录下的内置目录（files / 收件箱 / 收藏夹 / screenshots / .assetry），
-// 用于拒绝把内置目录重复登记为用户挂载。dataDir 为空时不做判定。
 func isSystemHubDir(realRoot, dataDir string) (isSystem bool, err error) {
 	defer catchErr(&err)
 	if strings.TrimSpace(dataDir) == "" || strings.TrimSpace(realRoot) == "" {
@@ -520,7 +516,6 @@ func writeSnapshotReader(loc LibraryLocation, r io.Reader) (sha string, written 
 	target, ok := SnapshotFilePath(loc, sha)
 	guardf(!ok, "无法定位快照存储路径")
 	check(prepareAndVerifyDirs(loc, []namedDir{{loc.SnapshotsDirPath(), "snapshots"}, {filepath.Dir(target), "snapshots"}}, "写入快照"))
-	// 独占落位，冲突时只复用已校验的同一内容，不覆盖损坏文件。
 	if e := PlaceFileNoReplace(tmpPath, target); e != nil {
 		if !errors.Is(e, ErrPathExists) {
 			return "", 0, fmt.Errorf("提交快照文件失败: %w", e)
@@ -716,18 +711,12 @@ func ResolveManagedTargetName(loc LibraryLocation, originalName string) (string,
 	return pick(err == nil, filepath.Base(full), ""), err
 }
 
-// LegacyDirMerge 记录旧目录内容安全并入新目录的结果。
-// Renames 是「旧相对路径 → 新相对路径」（同名冲突时用 CollisionName 加后缀），
-// Rollback 用于数据库写入失败时把本次移动过的文件精确挪回原位。
 type LegacyDirMerge struct {
 	Moved, Collided int
 	Renames         map[string]string
 	Rollback        func() error
 }
 
-// MergeLegacyDirInto 把 srcDir 内的普通文件逐个挪入 dstDir 并保持子目录层级，
-// 同名一律用 CollisionName 加 (2) 后缀，绝不覆盖；每个文件落位后按 SHA-256 校验，
-// 任一环节失败都会把本次已移动的文件回滚回 srcDir。符号链接与非常规文件一律拒绝迁移。
 func MergeLegacyDirInto(srcDir, dstDir string) (merge LegacyDirMerge, err error) {
 	defer catchErr(&err)
 	merge.Renames = make(map[string]string)
@@ -764,7 +753,6 @@ func MergeLegacyDirInto(srcDir, dstDir string) (merge LegacyDirMerge, err error)
 		}
 		return LegacyDirMerge{}, cause
 	}
-	// 内层 walk 用 catchErr 把校验类 panic 转成 error，保证失败时一定走到回滚。
 	walkErr := func() (walkErr error) {
 		defer catchErr(&walkErr)
 		return filepath.WalkDir(srcReal, func(p string, d os.DirEntry, err error) error {
@@ -818,10 +806,6 @@ func MergeLegacyDirInto(srcDir, dstDir string) (merge LegacyDirMerge, err error)
 	}
 	return merge, nil
 }
-
-// RemoveEmptyDirTree 只在目录确实为空时逐层移除：先自底向上删掉空子目录，
-// 再在 root 自身为空时移除它，返回 root 里仍然存在的条目数（0 表示 root 已被移除）。
-// 任何非空目录与被占用的条目都原样保留，绝不递归删除内容。
 func RemoveEmptyDirTree(root string) (left int, err error) {
 	defer catchErr(&err)
 	info, statErr := os.Lstat(root)

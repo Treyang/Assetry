@@ -5,60 +5,44 @@ import { useNativeDialog } from '../utils/dialog'
 import type { CollectionPlatformDTO, PreferencesDTO } from '../types/ipc'
 import { normalizeCollectionPlatforms, normalizePlatformHostInput, parseTagInput } from '../utils/format'
 import IconSvg from './IconSvg.vue'
-
 const props = defineProps<{ open: boolean; platforms: CollectionPlatformDTO[]; libraryReadOnly: boolean }>()
 const emit = defineEmits<{ close: []; 'platforms-saved': [platforms: CollectionPlatformDTO[]]; imported: []; toast: [message: string] }>()
-const dlg = useNativeDialog(() => props.open)
-const localPlatforms = ref<CollectionPlatformDTO[]>([]), saving = ref(false), importing = ref(false)
-const customLabel = ref(''), customHosts = ref(''), customBookmarkUrl = ref(''), customError = ref('')
-const importPlatformId = ref(''), importExtraTags = ref(''), pasteOpen = ref(false), pasteContent = ref(''), importStatus = ref('')
-
+const dlg = useNativeDialog(() => props.open); const localPlatforms = ref<CollectionPlatformDTO[]>([]), saving = ref(false), importing = ref(false)
+const customLabel = ref(''), customHosts = ref(''), customBookmarkUrl = ref(''), customError = ref(''); const importPlatformId = ref(''), importExtraTags = ref(''), pasteOpen = ref(false), pasteContent = ref(''), importStatus = ref('')
 watch(() => [props.open, props.platforms] as const, ([isOpen]) => {
   if (!isOpen) return
   localPlatforms.value = normalizeCollectionPlatforms(props.platforms); customError.value = ''; importStatus.value = ''
 }, { immediate: true })
-
 const platformGroups = computed(() => [
   { key: 'builtin', title: '内置平台', items: localPlatforms.value.filter((p) => p.builtin), removable: false },
   { key: 'custom', title: '自定义域名平台', items: localPlatforms.value.filter((p) => !p.builtin), removable: true },
-])
-const enabledList = computed(() => localPlatforms.value.filter((p) => p.enabled))
-
+]); const enabledList = computed(() => localPlatforms.value.filter((p) => p.enabled))
 async function persistPlatforms(next: CollectionPlatformDTO[], toastMsg?: string) {
-  const normalized = normalizeCollectionPlatforms(next)
-  localPlatforms.value = normalized; saving.value = true
+  const normalized = normalizeCollectionPlatforms(next); localPlatforms.value = normalized; saving.value = true
   try {
     let base: PreferencesDTO
-    try { base = await assetryClient.getPreferences() }
-    catch { emit('platforms-saved', normalized); if (toastMsg) emit('toast', toastMsg); return }
+    try { base = await assetryClient.getPreferences() } catch { emit('platforms-saved', normalized); if (toastMsg) emit('toast', toastMsg); return }
     const saved = await assetryClient.savePreferences({ ...base, collectionPlatforms: normalized })
-    const finalList = normalizeCollectionPlatforms(saved.collectionPlatforms ?? normalized)
-    localPlatforms.value = finalList; emit('platforms-saved', finalList); if (toastMsg) emit('toast', toastMsg)
+    const finalList = normalizeCollectionPlatforms(saved.collectionPlatforms ?? normalized); localPlatforms.value = finalList; emit('platforms-saved', finalList); if (toastMsg) emit('toast', toastMsg)
   } catch (e) { emit('toast', e instanceof Error ? e.message : '保存平台设置失败') }
   finally { saving.value = false }
 }
 const togglePlatform = (id: string, enabled: boolean) => { void persistPlatforms(localPlatforms.value.map((p) => (p.id === id ? { ...p, enabled } : p))) }
 async function addCustomPlatform() {
-  customError.value = ''
-  const label = customLabel.value.trim(), hosts = [...new Set(customHosts.value.split(/[,，\s]+/).map(normalizePlatformHostInput).filter(Boolean))]
+  customError.value = ''; const label = customLabel.value.trim(), hosts = [...new Set(customHosts.value.split(/[,，\s]+/).map(normalizePlatformHostInput).filter(Boolean))]
   if (!label) { customError.value = '请填写平台名称'; return }
   if (!hosts.length) { customError.value = '请填写至少一个有效域名（例如 xiaohongshu.com 或 v2ex.com）'; return }
-  const slugBase = hosts[0].split('.')[0].replace(/[^a-z0-9_-]/g, '') || 'site'
-  let id = `custom_${slugBase}`, seq = 2
+  const slugBase = hosts[0].split('.')[0].replace(/[^a-z0-9_-]/g, '') || 'site'; let id = `custom_${slugBase}`, seq = 2
   while (localPlatforms.value.some((p) => p.id === id)) id = `custom_${slugBase}_${seq++}`
   let bm = customBookmarkUrl.value.trim(); if (bm && !/^https?:\/\//i.test(bm)) bm = `https://${bm}`
   customLabel.value = ''; customHosts.value = ''; customBookmarkUrl.value = ''
   await persistPlatforms([...localPlatforms.value, { id, label, hosts, bookmarkUrl: bm || `https://${hosts[0]}`, enabled: true, builtin: false }], `已添加并启用平台「${label}」`)
 }
-function removeCustomPlatform(item: CollectionPlatformDTO) {
-  if (importPlatformId.value === item.id) importPlatformId.value = ''
-  void persistPlatforms(localPlatforms.value.filter((p) => p.id !== item.id), `已移除自定义平台「${item.label}」`)
-}
+function removeCustomPlatform(item: CollectionPlatformDTO) { if (importPlatformId.value === item.id) importPlatformId.value = ''; void persistPlatforms(localPlatforms.value.filter((p) => p.id !== item.id), `已移除自定义平台「${item.label}」`) }
 async function openPlatformBookmarks(item: CollectionPlatformDTO) {
   const target = item.bookmarkUrl || (item.hosts[0] ? `https://${item.hosts[0]}` : ''); if (!target) return
   try {
-    await assetryClient.openExternalUrl(target)
-    emit('toast', item.id === 'x' ? '已打开 X 书签页，配合浏览器扩展可自动被动同步' : `已打开 ${item.label}，可使用浏览器扩展快捷键 ⌘⇧A 收集或导出书签文件导入`)
+    await assetryClient.openExternalUrl(target); emit('toast', item.id === 'x' ? '已打开 X 书签页，配合浏览器扩展可自动被动同步' : `已打开 ${item.label}，可使用浏览器扩展快捷键 ⌘⇧A 收集或导出书签文件导入`)
   } catch (e) { emit('toast', e instanceof Error ? e.message : '打开浏览器失败') }
 }
 async function runImport(fromPaste: boolean) {
@@ -96,10 +80,8 @@ async function runImport(fromPaste: boolean) {
         </div>
         <template v-if="grp.removable">
           <form class="pm-add-form" @submit.prevent="addCustomPlatform">
-            <input v-model="customLabel" placeholder="平台名（如 小红书）" aria-label="自定义平台名称" />
-            <input v-model="customHosts" placeholder="域名（逗号分隔，如 xiaohongshu.com）" aria-label="自定义平台域名" />
-            <input v-model="customBookmarkUrl" placeholder="收藏页网址（可选）" aria-label="自定义平台收藏页网址" />
-            <button type="submit" class="btn btn-subtle" :disabled="saving"><IconSvg name="plus" :size="14" />添加</button>
+            <input v-model="customLabel" placeholder="平台名（如 小红书）" aria-label="自定义平台名称" /><input v-model="customHosts" placeholder="域名（逗号分隔，如 xiaohongshu.com）" aria-label="自定义平台域名" />
+            <input v-model="customBookmarkUrl" placeholder="收藏页网址（可选）" aria-label="自定义平台收藏页网址" /><button type="submit" class="btn btn-subtle" :disabled="saving"><IconSvg name="plus" :size="14" />添加</button>
           </form>
           <p v-if="customError" class="pm-error">{{ customError }}</p>
         </template>

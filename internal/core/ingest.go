@@ -116,8 +116,7 @@ func (s *LibraryStore) hubIngestTargetForPath(sourcePath string) (model.Mount, e
 }
 func (s *LibraryStore) BeginMountFileIngest(mountUID string, paths []string, fromNotch bool) (batch *ingest.IngestBatch, jobs []*ingest.IngestJob, err error) {
 	defer catchErr(&err)
-	m := must(s.writableIngestMount(mountUID))
-	ticket := must(s.beginIngestTicket(fromNotch, "当前库处于只读保护模式，无法收容新文件"))
+	m, ticket := must(s.writableIngestMount(mountUID)), must(s.beginIngestTicket(fromNotch, "当前库处于只读保护模式，无法收容新文件"))
 	applyMountIngestTarget(ticket, m)
 	batch, jobs = ingest.NewIngestBatch(context.Background(), fromNotch, len(paths)), make([]*ingest.IngestJob, 0, len(paths))
 	for _, source := range paths {
@@ -127,8 +126,7 @@ func (s *LibraryStore) BeginMountFileIngest(mountUID string, paths []string, fro
 }
 func (s *LibraryStore) BeginFileIngest(paths []string, fromNotch bool) (batch *ingest.IngestBatch, jobs []*ingest.IngestJob, err error) {
 	defer catchErr(&err)
-	baseTicket := must(s.beginIngestTicket(fromNotch, "当前库处于只读保护模式，无法收容新文件（可先从备份恢复或重新选择库）"))
-	targets := make([]model.Mount, 0, len(paths))
+	baseTicket, targets := must(s.beginIngestTicket(fromNotch, "当前库处于只读保护模式，无法收容新文件（可先从备份恢复或重新选择库）")), make([]model.Mount, 0, len(paths))
 	if s.hubMode {
 		for _, source := range paths {
 			targets = append(targets, must(s.hubIngestTargetForPath(source)))
@@ -364,7 +362,6 @@ func (s *LibraryStore) BeginExternalMediaTicket(ctx context.Context) (*ingest.In
 	}
 	return ticket, nil
 }
-
 func (s *LibraryStore) BeginExternalImageTicket(ctx context.Context) (*ingest.IngestTicket, error) {
 	if s == nil {
 		return nil, model.ExternalErrorf(model.ExternalErrorUnmounted, "尚未挂载资产库：请先在 AsseTry 桌面端选择或打开库文件夹")
@@ -413,22 +410,18 @@ func (s *LibraryStore) externalCommitGuard(ctx context.Context, ticket *ingest.I
 	}
 	return nil
 }
-func (s *LibraryStore) commitPreparedExternal(ctx context.Context, p *ingest.PreparedIngest) (model.AssetItem, error) {
+func (s *LibraryStore) commitPreparedExternal(ctx context.Context, p *ingest.PreparedIngest) (_ model.AssetItem, err error) {
+	defer catchErr(&err)
 	if p == nil || p.Ticket == nil {
 		return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorDatabase, "收容准备结果无效")
 	}
-	if err := s.externalCommitGuard(ctx, p.Ticket); err != nil {
-		return model.AssetItem{}, err
-	}
+	check(s.externalCommitGuard(ctx, p.Ticket))
 	commitCtx, cancel, err := ingestWriteContext(ctx)
 	if err != nil {
 		return model.AssetItem{}, fmt.Errorf("%w: 提交已超时，本次未入库：%w", ingest.ErrIngestCanceled, err)
 	}
 	defer cancel()
-	saved, err := s.newDBStore().insertExternalItem(commitCtx, p.Record, p.ExternalSource, p.ExternalID, p.ExternalMetaJSON)
-	if err != nil {
-		return model.AssetItem{}, err
-	}
+	saved := must(s.newDBStore().insertExternalItem(commitCtx, p.Record, p.ExternalSource, p.ExternalID, p.ExternalMetaJSON))
 	if p.Job != nil {
 		p.Job.Transition(ingest.StateReady, ingest.StateCommitting)
 	}
@@ -441,19 +434,15 @@ func (s *LibraryStore) CommitExternalImage(ctx context.Context, p *ingest.Prepar
 	}
 	return s.commitPreparedExternal(ctx, p)
 }
-
 func clipLookupID(in model.ExternalClipInput) string {
 	if strings.EqualFold(strings.TrimSpace(in.Kind), "link") && in.Destination == "collection" {
 		return ingest.ClipLinkExternalID(in)
 	}
 	return ingest.ClipMediaID(in)
 }
-
-// ReuseBrowserClip 复用已入库媒体或收藏链接，重复整理时只追加缺少的标签。
-func (s *LibraryStore) ReuseBrowserClip(ctx context.Context, in model.ExternalClipInput) (string, error) {
-	if err := s.requireExternalReadable(); err != nil {
-		return "", err
-	}
+func (s *LibraryStore) ReuseBrowserClip(ctx context.Context, in model.ExternalClipInput) (_ string, err error) {
+	defer catchErr(&err)
+	check(s.requireExternalReadable())
 	id := strings.TrimSpace(clipLookupID(in))
 	if id == "" {
 		return "", nil
@@ -479,16 +468,13 @@ func (s *LibraryStore) ReuseBrowserClip(ctx context.Context, in model.ExternalCl
 		return "", model.ExternalErrorf(model.ExternalErrorInvalidInput, "已有媒体归属不一致，未修改条目")
 	}
 	if in.Destination == "collection" && len(in.Tags) > 0 {
-		if err := s.requireExternalWritable(); err != nil {
-			return "", err
-		}
+		check(s.requireExternalWritable())
 		if _, err := s.syncExistingExternalTags(existingExternalItem{ID: itemID, Tags: item.Tags}, ingest.NormalizeExternalTags(in.Tags)); err != nil {
 			return "", err
 		}
 	}
 	return dbItemID(itemID), nil
 }
-
 func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in model.ExternalClipInput) (saved model.AssetItem, err error) {
 	defer catchErr(&err)
 	if ctx == nil {
@@ -509,16 +495,13 @@ func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in model.E
 		in.Kind = "link"
 		in.URL = firstNonEmpty(trim(in.SourceURL), trim(in.URL))
 		in.SourceURL = firstNonEmpty(trim(in.SourceURL), in.URL)
-		in.MediaType = firstNonEmpty(strings.ToLower(trim(in.MediaType)), "video")
-		kind = "link"
+		in.MediaType, kind = firstNonEmpty(strings.ToLower(trim(in.MediaType)), "video"), "link"
 	}
 	if kind == "image" || kind == "video" {
 		in.ExternalID = ingest.ClipMediaID(in)
 		if in.ExternalID != "" {
 			existingID, lookupErr := s.ReuseBrowserClip(ctx, in)
-			if lookupErr != nil {
-				return model.AssetItem{}, lookupErr
-			}
+			check(lookupErr)
 			if existingID != "" {
 				existing, found := s.ItemByID(existingID)
 				if !found {
@@ -540,9 +523,7 @@ func (s *LibraryStore) IngestExternalClipContext(ctx context.Context, in model.E
 					return model.AssetItem{}, errors.Join(cErr, discardErr)
 				}
 				existingID, lookupErr := s.ReuseBrowserClip(ctx, in)
-				if lookupErr != nil {
-					return model.AssetItem{}, lookupErr
-				}
+				check(lookupErr)
 				if existingID != "" {
 					existing, found := s.ItemByID(existingID)
 					if found {
@@ -598,8 +579,7 @@ func (s *LibraryStore) LookupExternalRecords(ctx context.Context, source string,
 }
 func (s *LibraryStore) insertExternalClipTextOrLink(ctx context.Context, in model.ExternalClipInput, kind string) (saved model.AssetItem, err error) {
 	defer catchErr(&err)
-	pageURL := must(ingest.NormalizeExternalHTTPURL(in.URL))
-	sourceURL := must(ingest.NormalizeExternalHTTPURL(in.SourceURL))
+	pageURL, sourceURL := must(ingest.NormalizeExternalHTTPURL(in.URL)), must(ingest.NormalizeExternalHTTPURL(in.SourceURL))
 	now, urlColumn := s.nowFn(), firstNonEmpty(sourceURL, pageURL)
 	var item model.AssetItem
 	var body, title string
@@ -620,9 +600,7 @@ func (s *LibraryStore) insertExternalClipTextOrLink(ctx context.Context, in mode
 			externalID = ingest.ClipLinkExternalID(in)
 			if externalID != "" {
 				existingID, lookupErr := s.ReuseBrowserClip(ctx, in)
-				if lookupErr != nil {
-					return model.AssetItem{}, lookupErr
-				}
+				check(lookupErr)
 				if existingID != "" {
 					existing, found := s.ItemByID(existingID)
 					if !found {
@@ -645,8 +623,7 @@ func (s *LibraryStore) insertExternalClipTextOrLink(ctx context.Context, in mode
 		if in.Destination == "collection" {
 			item.Space = model.ItemSpaceCollection
 		}
-		rec := ingest.ItemRecordFor(item, "", "", title, "", nil, "", urlColumn, body)
-		metaMap := map[string]any{"kind": kind, "url": pageURL, "source_url": sourceURL, "title": title}
+		rec, metaMap := ingest.ItemRecordFor(item, "", "", title, "", nil, "", urlColumn, body), map[string]any{"kind": kind, "url": pageURL, "source_url": sourceURL, "title": title}
 		if posterURL != "" {
 			metaMap["poster_url"] = posterURL
 		}
@@ -690,8 +667,7 @@ func (s *LibraryStore) insertExternalClipTextOrLink(ctx context.Context, in mode
 	if kind == "note" && in.Destination != "" {
 		item.Note = body
 	}
-	rec := ingest.ItemRecordFor(item, "", "", title, "", nil, "", urlColumn, body)
-	meta := must(model.EncodeExternalMeta(map[string]any{"kind": kind, "url": pageURL, "source_url": sourceURL, "title": title}))
+	rec, meta := ingest.ItemRecordFor(item, "", "", title, "", nil, "", urlColumn, body), must(model.EncodeExternalMeta(map[string]any{"kind": kind, "url": pageURL, "source_url": sourceURL, "title": title}))
 	saved = must(s.insertExternalRecordContext(ctx, rec, model.ExternalSourceBrowserClip, "", meta))
 	s.notifyMain(model.NoticeInfo, "已从浏览器收容："+saved.Title)
 	return saved, nil
@@ -890,9 +866,7 @@ func (s *LibraryStore) insertExternalClipImage(in model.ExternalClipInput) (save
 	if !ok {
 		return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorInvalidInput, "图片格式无法识别（仅支持 PNG / JPEG / GIF / TIFF 数据）")
 	}
-	imageURL := must(ingest.NormalizeExternalHTTPURL(in.URL))
-	sourceURL := must(ingest.NormalizeExternalHTTPURL(in.SourceURL))
-	title := ingest.CleanExternalTitle(in.Title)
+	imageURL, sourceURL, title := must(ingest.NormalizeExternalHTTPURL(in.URL)), must(ingest.NormalizeExternalHTTPURL(in.SourceURL)), ingest.CleanExternalTitle(in.Title)
 	saved = must(s.storeExternalImage(externalImageWrite{Bytes: in.ImageBytes, FileName: in.FileName, Ext: ext, Title: title, Note: in.Note, URLColumn: firstNonEmpty(sourceURL, imageURL), Source: model.ExternalSourceBrowserClip, Meta: map[string]any{"kind": "image", "url": imageURL, "source_url": sourceURL, "title": title}}))
 	s.notifyMain(model.NoticeInfo, "已从浏览器收容："+saved.Title)
 	return saved, nil
@@ -948,8 +922,7 @@ func (s *LibraryStore) storeExternalImage(in externalImageWrite) (model.AssetIte
 	if s.hubMode {
 		item.MountID, item.MountUID, item.Space, item.AssetTier = mountID, mountUID, model.ItemSpaceCollection, ""
 	}
-	sum := sha256.Sum256(in.Bytes)
-	rec := ingest.ItemRecordFor(item, "managed", relPath, title, in.Ext, info, "", in.URLColumn, "")
+	sum, rec := sha256.Sum256(in.Bytes), ingest.ItemRecordFor(item, "managed", relPath, title, in.Ext, info, "", in.URLColumn, "")
 	rec.Sha256 = hex.EncodeToString(sum[:])
 	meta := nonNilMap(in.Meta)
 	meta["filename"] = targetName
@@ -1002,11 +975,8 @@ func (s *LibraryStore) insertExternalRecordContext(ctx context.Context, rec inge
 }
 func (d *dbStore) insertExternalItem(ctx context.Context, rec ingest.ItemRecord, source, externalID, metaJSON string) (model.AssetItem, error) {
 	uid, mountIDArg, space, tierArg, tierLocked := normalizeInsertV4Fields(rec.Item)
-	stmts := appendInsertPostStmts([]sqlite.Statement{stmt(
-		`INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, external_source, external_id, external_meta, uid, mount_id, space, asset_tier, tier_locked)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		string(rec.Item.Kind), schema.NullableString(rec.Storage), schema.NullableString(rec.RelPath), rec.Name, schema.NullableString(rec.Ext), rec.Size, rec.Mtime, schema.NullableString(rec.Sha256), schema.NullableString(rec.SourcePath), schema.NullableString(rec.URL), schema.NullableString(rec.Body), schema.NullableString(rec.Item.Note), rec.Item.CreatedAt.UnixMilli(), rec.Item.UpdatedAt.UnixMilli(), string(rec.Item.OCR.Kind), schema.NullableString(rec.Item.OCR.Error), rec.Item.OCR.Attempts, string(itemThumbStatusForInsert(rec.Item)), schema.NullableString(source), schema.NullableString(externalID), schema.NullableString(metaJSON), uid, mountIDArg, string(space), tierArg, tierLocked,
-	)}, rec)
+	stmts := appendInsertPostStmts([]sqlite.Statement{stmt(`INSERT INTO items (kind, storage, rel_path, name, ext, size, mtime, sha256, source_path, url, body, note, created_at, updated_at, ocr_status, ocr_error, ocr_attempts, thumb_status, external_source, external_id, external_meta, uid, mount_id, space, asset_tier, tier_locked)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, string(rec.Item.Kind), schema.NullableString(rec.Storage), schema.NullableString(rec.RelPath), rec.Name, schema.NullableString(rec.Ext), rec.Size, rec.Mtime, schema.NullableString(rec.Sha256), schema.NullableString(rec.SourcePath), schema.NullableString(rec.URL), schema.NullableString(rec.Body), schema.NullableString(rec.Item.Note), rec.Item.CreatedAt.UnixMilli(), rec.Item.UpdatedAt.UnixMilli(), string(rec.Item.OCR.Kind), schema.NullableString(rec.Item.OCR.Error), rec.Item.OCR.Attempts, string(itemThumbStatusForInsert(rec.Item)), schema.NullableString(source), schema.NullableString(externalID), schema.NullableString(metaJSON), uid, mountIDArg, string(space), tierArg, tierLocked)}, rec)
 	results, err := d.db.Transaction(ctx, stmts)
 	if err != nil {
 		return model.AssetItem{}, fmt.Errorf("写入外部条目与索引失败: %w", err)

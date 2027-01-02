@@ -77,7 +77,6 @@ func parseXStatusID(raw string) (string, bool) {
 	return s[:end], true
 }
 func GroupKeyForItem(item AssetItem) string { return groupKeyForItemPtr(&item) }
-
 func groupKeyForItemPtr(item *AssetItem) string {
 	if isBrowserAsset(item) || (item.Space == ItemSpaceMount && (item.MountID > 0 || item.MountUID != "")) {
 		return ""
@@ -108,14 +107,13 @@ func GroupItems(items []AssetItem) []ItemGroup {
 	if n == 0 {
 		return []ItemGroup{}
 	}
-	groups, singlePool := make([]ItemGroup, 0, n), make([]AssetItem, n)
+	groups := make([]ItemGroup, 0, n)
 	var idxByKey map[string]int
 	for i := range items {
 		item := &items[i]
 		key := groupKeyForItemPtr(item)
 		if key == "" {
-			singlePool[i] = *item
-			groups = append(groups, ItemGroup{Key: item.ID, Cover: *item, Members: singlePool[i : i+1 : i+1], HasVideo: item.HasExternalVideo, HasOCR: item.OCR.ExtractedText() != ""})
+			groups = append(groups, ItemGroup{Key: item.ID, Cover: *item, Members: items[i : i+1 : i+1], HasVideo: item.HasExternalVideo, HasOCR: item.OCR.Kind == OCRStatusReady && item.OCR.Text != ""})
 			continue
 		}
 		if idxByKey == nil {
@@ -125,8 +123,7 @@ func GroupItems(items []AssetItem) []ItemGroup {
 			groups[idx].Members = append(groups[idx].Members, *item)
 		} else {
 			idxByKey[key] = len(groups)
-			singlePool[i] = *item
-			groups = append(groups, ItemGroup{Key: key, Members: singlePool[i : i+1 : i+1]})
+			groups = append(groups, ItemGroup{Key: key, Members: items[i : i+1 : i+1]})
 		}
 	}
 	for _, idx := range idxByKey {

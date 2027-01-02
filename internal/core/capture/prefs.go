@@ -93,15 +93,12 @@ func (b *MacDefaultsBackend) run(args ...string) ([]byte, error) {
 	}
 	return out, nil
 }
-func (b *MacDefaultsBackend) ReadDomain() (map[string]KeySnapshot, error) {
+func (b *MacDefaultsBackend) ReadDomain() (_ map[string]KeySnapshot, err error) {
+	defer catchErr(&err)
 	out, err := b.run("export", ScreencaptureDomain, "-")
-	if err != nil {
-		return nil, fmt.Errorf("读取系统截屏偏好失败: %w", err)
-	}
+	checkf(err, "读取系统截屏偏好失败")
 	d, err := ParsePlistDict(out)
-	if err != nil {
-		return nil, fmt.Errorf("解析系统截屏偏好失败: %w", err)
-	}
+	checkf(err, "解析系统截屏偏好失败")
 	return d, nil
 }
 func (b *MacDefaultsBackend) WriteString(key, val string) error {

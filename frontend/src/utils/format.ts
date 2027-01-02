@@ -1,5 +1,4 @@
 import type { CollectionPlatformDTO, ItemSummaryDTO, KindGroup, MountDTO } from '../types/ipc'
-
 export const KIND_GROUP_OPTIONS: ReadonlyArray<{ value: KindGroup; label: string }> = [
   { value: '', label: '全部类型' }, { value: 'image', label: '图片' }, { value: 'video', label: '视频' },
   { value: 'audio', label: '音频' }, { value: 'document', label: '文档' }, { value: 'code', label: '代码' }, { value: 'other', label: '其他' },
@@ -15,15 +14,12 @@ export const DEFAULT_COLLECTION_PLATFORMS: ReadonlyArray<CollectionPlatformDTO> 
   { id: 'reddit', label: 'Reddit', hosts: ['reddit.com'], bookmarkUrl: 'https://www.reddit.com', enabled: false, builtin: true },
   { id: 'weibo', label: '微博', hosts: ['weibo.com', 'weibo.cn'], bookmarkUrl: 'https://weibo.com/fav', enabled: false, builtin: true },
   { id: 'douban', label: '豆瓣', hosts: ['douban.com'], bookmarkUrl: 'https://www.douban.com', enabled: false, builtin: true },
-]
-
-const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const
+]; const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const
 const PAD2: string[] = Array.from({ length: 60 }, (_, i) => (i < 10 ? '0' + i : '' + i))
 const KIND_LABELS: Record<string, string> = { image: '图片', video: '视频', audio: '音频', pdf: 'PDF', doc: '文档', text: '文本', code: '代码', archive: '压缩包', note: '笔记', web: '网页', link: '链接', other: '文件' }
 const SHEET_EXTS = new Set(['xlsx', 'xls', 'csv', 'ods', 'numbers']), SLIDES_EXTS = new Set(['pptx', 'ppt', 'odp', 'key'])
 const MODEL_EXTS = new Set(['blend', 'glb', 'gltf', 'obj', 'stl', 'fbx', 'ply', '3mf', 'dae']), FONT_EXTS = new Set(['ttf', 'otf', 'woff', 'woff2'])
 export const cleanExt = (ext?: string) => (ext ? (ext.charCodeAt(0) === 46 ? ext.slice(1) : ext).toLowerCase() : '')
-
 export function normalizePlatformHostInput(raw: string): string {
   const t = raw ? raw.trim() : ''; if (!t) return ''
   const schemeIdx = t.indexOf('://'), start = schemeIdx >= 0 ? schemeIdx + 3 : 0
@@ -41,7 +37,6 @@ export function normalizePlatformHostInput(raw: string): string {
   }
   try { const h = new URL(schemeIdx >= 0 ? t : 'https://' + t).hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, ''); return h.includes('.') ? h : '' } catch { return '' }
 }
-
 export function normalizeCollectionPlatforms(raw: readonly CollectionPlatformDTO[] | null | undefined): CollectionPlatformDTO[] {
   const byId = new Map<string, CollectionPlatformDTO>(), list: readonly CollectionPlatformDTO[] = Array.isArray(raw) ? raw : []
   for (let i = 0; i < list.length; i++) { const id = (list[i]?.id || '').trim().toLowerCase(); if (id) byId.set(id, list[i]) }
@@ -59,7 +54,6 @@ export function normalizeCollectionPlatforms(raw: readonly CollectionPlatformDTO
   }
   return out
 }
-
 export function buildPlatformNavOptions(platforms: readonly CollectionPlatformDTO[] | null | undefined): Array<{ value: string; label: string; bookmarkUrl?: string }> {
   const opts: Array<{ value: string; label: string; bookmarkUrl?: string }> = [{ value: '', label: '全部平台' }]
   for (const p of normalizeCollectionPlatforms(platforms)) if (p.enabled) opts.push({ value: p.id, label: p.label, bookmarkUrl: p.bookmarkUrl })
@@ -76,7 +70,6 @@ export function kindPlaceholderIcon(kind: string, ext?: string): 'video' | 'musi
 }
 export const isFontExt = (ext?: string) => FONT_EXTS.has(cleanExt(ext))
 export const isEpubExt = (ext?: string) => cleanExt(ext) === 'epub'
-
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   let val = bytes, idx = 0; while (val >= 1024 && idx < 4) { val /= 1024; idx++ }
@@ -85,9 +78,7 @@ export function formatBytes(bytes: number): string {
   const n = Math.round(val * 100), w = (n / 100) | 0, f = n - w * 100
   return w + '.' + (f < 10 ? '0' + f : f) + ' ' + BYTE_UNITS[idx]
 }
-
-let cachedNowYear = 0, cachedNowTs = 0
-const timeShortCache = new Map<string, { ts: number; val: string }>(), domainCache = new Map<string, string>()
+let cachedNowYear = 0, cachedNowTs = 0; const timeShortCache = new Map<string, { ts: number; val: string }>(), domainCache = new Map<string, string>()
 function fastParseIsoMs(iso: string): number {
   const len = iso.length
   if (len >= 20 && iso.charCodeAt(4) === 45 && iso.charCodeAt(7) === 45 && iso.charCodeAt(10) === 84 && iso.charCodeAt(len - 1) === 90) {
@@ -98,8 +89,7 @@ function fastParseIsoMs(iso: string): number {
 }
 export function formatTimeShort(iso: string): string {
   if (!iso) return ''
-  const nowMs = Date.now(), hit = timeShortCache.get(iso); if (hit && nowMs - hit.ts < 5000 && nowMs >= hit.ts) return hit.val
-  const ms = fastParseIsoMs(iso); if (Number.isNaN(ms)) return iso
+  const nowMs = Date.now(), hit = timeShortCache.get(iso); if (hit && nowMs - hit.ts < 5000 && nowMs >= hit.ts) return hit.val; const ms = fastParseIsoMs(iso); if (Number.isNaN(ms)) return iso
   const min = Math.floor((nowMs - ms) / 60000); let val: string
   if (min >= 0 && min < 1) val = '刚刚'
   else if (min >= 1 && min < 60) val = min + ' 分钟前'
@@ -108,21 +98,18 @@ export function formatTimeShort(iso: string): string {
     if (hr >= 1 && hr < 24) val = hr + ' 小时前'
     else {
       if (nowMs - cachedNowTs > 60000 || nowMs < cachedNowTs) { cachedNowTs = nowMs; cachedNowYear = new Date(nowMs).getFullYear() }
-      const d = new Date(ms), md = PAD2[d.getMonth() + 1] + '-' + PAD2[d.getDate()]
-      val = d.getFullYear() === cachedNowYear ? md : d.getFullYear() + '-' + md
+      const d = new Date(ms), md = PAD2[d.getMonth() + 1] + '-' + PAD2[d.getDate()]; val = d.getFullYear() === cachedNowYear ? md : d.getFullYear() + '-' + md
     }
   }
   if (timeShortCache.size >= 512) timeShortCache.clear(); timeShortCache.set(iso, { ts: nowMs, val }); return val
 }
 export function formatDateTime(iso: string): string {
   if (!iso) return ''
-  const ms = fastParseIsoMs(iso); if (Number.isNaN(ms)) return iso
-  const d = new Date(ms); return d.getFullYear() + '-' + PAD2[d.getMonth() + 1] + '-' + PAD2[d.getDate()] + ' ' + PAD2[d.getHours()] + ':' + PAD2[d.getMinutes()]
+  const ms = fastParseIsoMs(iso); if (Number.isNaN(ms)) return iso; const d = new Date(ms); return d.getFullYear() + '-' + PAD2[d.getMonth() + 1] + '-' + PAD2[d.getDate()] + ' ' + PAD2[d.getHours()] + ':' + PAD2[d.getMinutes()]
 }
 export function extractDomain(rawUrl: string): string {
   if (!rawUrl) return ''
-  const hit = domainCache.get(rawUrl); if (hit !== undefined) return hit
-  const val = normalizePlatformHostInput(rawUrl) || rawUrl
+  const hit = domainCache.get(rawUrl); if (hit !== undefined) return hit; const val = normalizePlatformHostInput(rawUrl) || rawUrl
   if (domainCache.size >= 512) domainCache.clear(); domainCache.set(rawUrl, val); return val
 }
 export const isScreenshotItem = (item: Pick<ItemSummaryDTO, 'mountUid'>, mounts: readonly MountDTO[]) =>
@@ -151,7 +138,6 @@ export const isEditableElement = (el: EventTarget | null) => el instanceof HTMLE
 export async function copyToClipboard(text: string): Promise<boolean> {
   if (!text) return false
   if (navigator.clipboard?.writeText) { try { await navigator.clipboard.writeText(text); return true } catch {} }
-  const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;opacity:0'
-  document.body.appendChild(ta); ta.select()
+  const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(ta); ta.select()
   try { return document.execCommand('copy') } finally { document.body.removeChild(ta) }
 }

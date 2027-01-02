@@ -427,9 +427,6 @@ func (a *AppController) finishIngestBatchOnMain(entry *activeIngestBatch, firstI
 	a.notifyVueStateChanged("ingest")
 	a.invalidateAll()
 }
-
-// notifyDuplicatesFound 在整批提交完成后才提醒：发现与库内文件字节完全相同的条目时，
-// 发一条带动作的居中细条事件打开去重中心，不打断也不回滚批量收容。
 func (a *AppController) notifyDuplicatesFound(submittedIDs []string) {
 	when(a.store != nil && len(submittedIDs) > 0, func() {
 		if count := a.store.CountIngestDuplicates(submittedIDs); count > 0 {

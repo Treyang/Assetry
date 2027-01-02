@@ -1,5 +1,4 @@
 import type { MountDTO, PluginInfoDTO, PluginInspectorHeightDTO } from '../types/ipc'
-
 export interface SlotRectInput { top: number; left: number; width: number; height: number }
 export interface SlotViewport { width: number; height: number }
 export interface SlotBounds { top: number; left: number; right: number; bottom: number }
@@ -9,12 +8,10 @@ export interface SlotReportLike { pluginId: string; pageId: string; page: string
 export interface PluginSidebarEntry { key: string; pluginId: string; pluginName: string; pageId: string; title: string; icon: string; page: string }
 export interface MountViewOption { key: string; pluginId: string; pluginName: string; viewId: string; title: string; page: string }
 export interface InspectorSectionOption { key: string; pluginId: string; pluginName: string; sectionId: string; title: string; page: string; height?: PluginInspectorHeightDTO }
-
 export function clampSlotRect(rect: SlotRectInput, vp: SlotViewport, clip?: SlotBounds): ClampedSlot {
   const minX = clip ? Math.max(0, clip.left) : 0, minY = clip ? Math.max(0, clip.top) : 0
   const maxX = clip ? Math.min(Math.max(0, vp.width), clip.right) : Math.max(0, vp.width), maxY = clip ? Math.min(Math.max(0, vp.height), clip.bottom) : Math.max(0, vp.height)
-  const x = Math.min(Math.max(minX, rect.left), maxX), y = Math.min(Math.max(minY, rect.top), maxY)
-  const width = Math.max(0, Math.min(rect.left + rect.width, maxX) - x), height = Math.max(0, Math.min(rect.top + rect.height, maxY) - y)
+  const x = Math.min(Math.max(minX, rect.left), maxX), y = Math.min(Math.max(minY, rect.top), maxY); const width = Math.max(0, Math.min(rect.left + rect.width, maxX) - x), height = Math.max(0, Math.min(rect.top + rect.height, maxY) - y)
   return { x, y, width, height, inViewport: width > 0 && height > 0 }
 }
 export function mergeCornerRadii(own: SlotRadii, ancestor?: SlotRadii, flush?: [boolean, boolean, boolean, boolean]): SlotRadii {
@@ -31,8 +28,7 @@ export function shouldReportSlot(prev: SlotReportLike | null, next: SlotReportLi
     || aa.some((v, i) => r2(v) !== r2(bb[i]))
 }
 const matchIncludes = (vals: readonly string[] | undefined, cands: readonly string[]) => !vals?.length || vals.some((v) => cands.includes(v))
-const normExt = (raw: string) => { const v = raw.trim().toLowerCase(); return !v ? '' : v.startsWith('.') ? v : `.${v}` }
-const activePlugins = (plugins: readonly PluginInfoDTO[]) => plugins.filter((p) => p.enabled && !p.loadError)
+const normExt = (raw: string) => { const v = raw.trim().toLowerCase(); return !v ? '' : v.startsWith('.') ? v : `.${v}` }; const activePlugins = (plugins: readonly PluginInfoDTO[]) => plugins.filter((p) => p.enabled && !p.loadError)
 export const enabledSidebarPages = (plugins: readonly PluginInfoDTO[]): PluginSidebarEntry[] =>
   activePlugins(plugins).flatMap((p) => (p.sidebarPages ?? []).map((pg) => ({ key: `${p.id}/${pg.id}`, pluginId: p.id, pluginName: p.name, pageId: pg.id, title: pg.title, icon: pg.icon ?? '', page: pg.page })))
 export const matchMountViews = (plugins: readonly PluginInfoDTO[], mount: MountDTO | null | undefined, itemKinds: readonly string[] = []): MountViewOption[] =>

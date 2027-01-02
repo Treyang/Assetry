@@ -19,20 +19,15 @@ const HeldCardImage = defineComponent({
   props: { cover: { type: Object as () => ItemSummaryDTO, required: true }, alt: { type: String, default: '' }, blurUrl: { type: String, default: '' } },
   emits: { broken: (_src: string) => true, loaded: () => true },
   setup(p, { emit }) {
-    const mediaUrl = computed(() => cardThumbnailUrl(p.cover))
-    const { displayedSrc, failed, handleLoad, handleError, imgRef } = useHeldImage(mediaUrl, { fallback: computed(() => cardFallbackImageUrl(p.cover)) })
-    const loadedSrc = ref('')
-    watch(displayedSrc, (n) => { if (!n) loadedSrc.value = '' })
-    watch(failed, (f) => { if (f) emit('broken', mediaUrl.value) })
+    const mediaUrl = computed(() => cardThumbnailUrl(p.cover)); const { displayedSrc, failed, handleLoad, handleError, imgRef } = useHeldImage(mediaUrl, { fallback: computed(() => cardFallbackImageUrl(p.cover)) })
+    const loadedSrc = ref(''); watch(displayedSrc, (n) => { if (!n) loadedSrc.value = '' }); watch(failed, (f) => { if (f) emit('broken', mediaUrl.value) })
     const onLoad = (e: Event) => {
-      handleLoad(e)
-      const target = e.currentTarget as HTMLImageElement | null, s = target?.getAttribute('src') || ''
+      handleLoad(e); const target = e.currentTarget as HTMLImageElement | null, s = target?.getAttribute('src') || ''
       if (s && s === displayedSrc.value && loadedSrc.value !== s) { loadedSrc.value = s; emit('loaded') }
     }
     return () => {
       if (failed.value) return null
-      const currentSrc = displayedSrc.value
-      const isDocPage = !isEpubExt(p.cover.ext) && ['doc', 'pdf', 'text', 'code'].includes(p.cover.kind)
+      const currentSrc = displayedSrc.value; const isDocPage = !isEpubExt(p.cover.ext) && ['doc', 'pdf', 'text', 'code'].includes(p.cover.kind)
       const imgStyle = isDocPage ? { objectFit: 'cover', objectPosition: 'top center' } : { objectFit: 'cover', objectPosition: 'center' }
       return [
         ...(p.blurUrl && (!currentSrc || loadedSrc.value !== currentSrc) ? [h('img', { src: p.blurUrl, alt: '', 'aria-hidden': 'true', class: 'media-blurhash', draggable: false })] : []),
@@ -44,8 +39,7 @@ const HeldCardImage = defineComponent({
 const FontSpecimen = defineComponent({
   name: 'FontSpecimen', props: { cover: { type: Object as () => ItemSummaryDTO, required: true } },
   setup(p) {
-    const family = computed(() => `assetry-card-${(p.cover.uid || p.cover.id).replace(/[^a-zA-Z0-9_-]/g, '')}`), loaded = ref(false)
-    let face: FontFace | null = null, disposed = false
+    const family = computed(() => `assetry-card-${(p.cover.uid || p.cover.id).replace(/[^a-zA-Z0-9_-]/g, '')}`), loaded = ref(false); let face: FontFace | null = null, disposed = false
     onMounted(async () => {
       if (!p.cover.mediaUrl || typeof FontFace === 'undefined') return
       try { face = new FontFace(family.value, `url("${p.cover.mediaUrl}")`); await face.load(); if (disposed) return; document.fonts.add(face); loaded.value = true } catch { loaded.value = false }
@@ -55,36 +49,29 @@ const FontSpecimen = defineComponent({
   },
 })
 const props = withDefaults(defineProps<{
-  groups: ItemGroupDTO[]; selectedIds: Set<string>; primarySelectedId: string | null; loading: boolean; connected: boolean
-  hasActiveFilters: boolean; isAssetsHome?: boolean; totalLibraryCount?: number; loadingMore?: boolean
+  groups: ItemGroupDTO[]; selectedIds: Set<string>; primarySelectedId: string | null; loading: boolean; connected: boolean; hasActiveFilters: boolean; isAssetsHome?: boolean; totalLibraryCount?: number; loadingMore?: boolean
   gridView?: GridViewMode; gridDensity?: number; gridSize?: number; layoutFrozen?: boolean; dropToLibrary?: boolean
 }>(), { gridView: 'justified', gridDensity: 0.5, gridSize: 0.5, layoutFrozen: false, dropToLibrary: false })
 const emit = defineEmits<{
-  'select-item': [itemId: string, ev: MouseEvent | KeyboardEvent]; 'open-item': [itemId: string]
-  'context-menu': [payload: { itemId: string; x: number; y: number }]; 'clear-filters': []; 'view-all': []
+  'select-item': [itemId: string, ev: MouseEvent | KeyboardEvent]; 'open-item': [itemId: string]; 'context-menu': [payload: { itemId: string; x: number; y: number }]; 'clear-filters': []; 'view-all': []
   'open-create-note': []; 'navigate-item': [itemId: string]; 'near-bottom': []; 'thumb-priority': [ids: string[]]; 'scroll-activity': []
 }>()
 interface CardVM {
-  id: string; key: string; aspectRatio: number; hasMedia: boolean; group: ItemGroupDTO; thumbUrl: string; blurUrl: string
-  title: string; displayTitle: string; listMeta: string; timeLabel: string; baseColor: string; hoverVideoUrl: string
+  id: string; key: string; aspectRatio: number; hasMedia: boolean; group: ItemGroupDTO; thumbUrl: string; blurUrl: string; title: string; displayTitle: string; listMeta: string; timeLabel: string; baseColor: string; hoverVideoUrl: string
   isFont: boolean; isEpub: boolean; placeholderIcon: ReturnType<typeof kindPlaceholderIcon>; needsThumb: boolean
 }
 type CardLayout = PositionedItem<CardVM>
 const cardVmCache = new WeakMap<ItemGroupDTO, CardVM>()
 function getCardVM(group: ItemGroupDTO): CardVM {
-  const cached = cardVmCache.get(group); if (cached) return cached
-  const c = group.cover, isFont = isFontExt(c.ext), isEpub = isEpubExt(c.ext), isTextNote = c.kind === 'note'
-  const raw = cardThumbnailUrl(c)
+  const cached = cardVmCache.get(group); if (cached) return cached; const c = group.cover, isFont = isFontExt(c.ext), isEpub = isEpubExt(c.ext), isTextNote = c.kind === 'note'; const raw = cardThumbnailUrl(c)
   // 原格式图面优先：仅纯便签无缩略图时置空；文字/代码/Word/文档类只要有 QuickLook 缩略图就展示原格式图面
-  const thumbUrl = isFont || c.kind === 'archive' || (isTextNote && !raw) ? '' : raw
-  const hash = c.blurhash?.trim() || ''
-  const title = group.displayTitle || c.title || '', kindLabel = kindDisplayLabel(c.kind, c.ext)
-  const tagsLabel = group.tags.length ? group.tags.slice(0, 2).map((t) => '#' + t).join(' ') : ''
+  const thumbUrl = isFont || c.kind === 'archive' || (isTextNote && !raw) ? '' : raw; const hash = c.blurhash?.trim() || ''
+  const title = group.displayTitle || c.title || '', kindLabel = kindDisplayLabel(c.kind, c.ext); const tagsLabel = group.tags.length ? group.tags.slice(0, 2).map((t) => '#' + t).join(' ') : ''
   let blurCached: string | null = null, timeCached: string | null = null
   const vm: CardVM = {
     id: c.id, key: group.key || c.id, aspectRatio: isTextNote && !raw ? 1 : c.aspectRatio > 0 ? c.aspectRatio : c.pixelWidth > 0 && c.pixelHeight > 0 ? c.pixelWidth / c.pixelHeight : 4 / 3,
     hasMedia: Boolean(raw) || c.kind === 'image' || Boolean(hash), group, thumbUrl,
-    get blurUrl() { if (blurCached === null) { blurCached = hash && isValidBlurHash(hash) ? (() => { try { return blurHashToDataUrl(hash) } catch { return '' } })() : '' } return blurCached },
+    get blurUrl() { if (blurCached === null) { blurCached = hash && isValidBlurHash(hash) ? (() => { try { return blurHashToDataUrl(hash) } catch { return '' } })() : '' }; return blurCached },
     title, displayTitle: title || '未命名条目', listMeta: kindLabel + ' · ' + tagsLabel,
     get timeLabel() { if (timeCached === null) timeCached = formatTimeShort(c.updatedAt || c.createdAt); return timeCached },
     baseColor: c.dominantColors?.[0] || '',
@@ -101,23 +88,13 @@ watch([viewportWidth, () => props.gridDensity, () => props.gridSize, () => props
   stableColumnCount.value = stableColumnCount.value >= 1 ? columnCountForWidthStable(w, density, stableColumnCount.value, size) : columnCountForWidth(w, density, size)
 }, { immediate: true, flush: 'sync' })
 // 卡片 VM 仅在 props.groups 变更时构建，避免窗口拖拽缩放时每像素重复分配 10k 数组
-const cardVMs = computed(() => {
-  const input = new Array<CardVM>(props.groups.length)
-  for (let i = 0; i < props.groups.length; i++) input[i] = getCardVM(props.groups[i])
-  return input
-})
+const cardVMs = computed(() => { const input = new Array<CardVM>(props.groups.length); for (let i = 0; i < props.groups.length; i++) input[i] = getCardVM(props.groups[i]); return input })
 const layoutData = computed(() =>
   layoutGallery(cardVMs.value, { mode: props.gridView, viewportWidth: viewportWidth.value, density: props.gridDensity, cardSize: props.gridSize, showCardTitles: false, prevColumnCount: stableColumnCount.value })
-)
-const layouts = computed<CardLayout[]>(() => layoutData.value.items), canvasHeight = computed(() => layoutData.value.canvasHeight)
+); const layouts = computed<CardLayout[]>(() => layoutData.value.items), canvasHeight = computed(() => layoutData.value.canvasHeight)
 function getLayoutByIdMap(): Map<string, CardLayout> {
   const cur = layouts.value
-  if (byIdSource !== cur) {
-    byIdSource = cur
-    const m = new Map<string, CardLayout>()
-    for (let i = 0; i < cur.length; i++) m.set(cur[i].id, cur[i])
-    byIdCache = m
-  }
+  if (byIdSource !== cur) { byIdSource = cur; const m = new Map<string, CardLayout>(); for (let i = 0; i < cur.length; i++) m.set(cur[i].id, cur[i]); byIdCache = m }
   return byIdCache
 }
 const cardTitleHeight = computed(() => titleBlockHeight({ mode: props.gridView, showCardTitles: false }))
@@ -136,8 +113,7 @@ watch(() => { const l = visible.value; return l.length ? `${scrollBandTop.value}
 const syncScrollPosition = (top: number) => { currentScrollTop = top; const b = scrollBand(top); if (b !== scrollBandTop.value) scrollBandTop.value = b }
 function emitNearBottomIfNeeded() { const el = scroller.value; if (!el) return; const vh = viewportHeight.value || el.clientHeight; const sh = canvasHeight.value || el.scrollHeight; if (vh > 0 && Math.max(0, sh - currentScrollTop - vh) <= 2 * vh) emit('near-bottom') }
 const scheduleVisible = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; syncScrollPosition(scroller.value?.scrollTop ?? 0); emitNearBottomIfNeeded() }) }
-const onScroll = () => { stopPreview(); emit('scroll-activity'); scheduleVisible() }
-const resetScroll = () => { if (scroller.value) scroller.value.scrollTop = 0; syncScrollPosition(0) }
+const onScroll = () => { stopPreview(); emit('scroll-activity'); scheduleVisible() }; const resetScroll = () => { if (scroller.value) scroller.value.scrollTop = 0; syncScrollPosition(0) }
 const getTopAnchor = (): ScrollAnchor | null => findTopAnchorInColumns(layoutData.value.columns, scroller.value?.scrollTop ?? currentScrollTop)
 function restoreAnchor(anchor: ScrollAnchor): boolean {
   const top = anchorScrollTop(layouts.value, anchor, getLayoutByIdMap()); if (top === null || !scroller.value) return false
@@ -148,20 +124,14 @@ function applySize(w: number, h: number) {
   const nextW = Math.floor(w), nextH = Math.floor(h)
   if (nextW === viewportWidth.value && nextH === viewportHeight.value) return
   if (hoverIntentTimer) { window.clearTimeout(hoverIntentTimer); hoverIntentTimer = 0 }
-  const el = scroller.value
-  const anchor = el && currentScrollTop > 0 && nextW !== viewportWidth.value ? getTopAnchor() : null
-  viewportWidth.value = nextW; viewportHeight.value = nextH
+  const el = scroller.value; const anchor = el && currentScrollTop > 0 && nextW !== viewportWidth.value ? getTopAnchor() : null; viewportWidth.value = nextW; viewportHeight.value = nextH
   if (anchor) void nextTick(() => { restoreAnchor(anchor); emitNearBottomIfNeeded() })
   else { syncScrollPosition(currentScrollTop); emitNearBottomIfNeeded() }
 }
 watch(() => props.layoutFrozen, (frozen) => { if (frozen) return; const el = scroller.value, t = frozenResize ?? (el ? { width: el.clientWidth, height: el.clientHeight } : null); frozenResize = null; if (t) applySize(t.width, t.height) })
 onMounted(() => {
   // ResizeObserver 已在每帧绘制前触发一次，直接同步更新避免 rAF 延迟一帧导致骤停补跳
-  observer = new ResizeObserver(([e]) => {
-    const sz = { width: Math.floor(e.contentRect.width), height: Math.floor(e.contentRect.height) }
-    if (props.layoutFrozen) { frozenResize = sz; return }
-    applySize(sz.width, sz.height)
-  })
+  observer = new ResizeObserver(([e]) => { const sz = { width: Math.floor(e.contentRect.width), height: Math.floor(e.contentRect.height) }; if (props.layoutFrozen) { frozenResize = sz; return }; applySize(sz.width, sz.height) })
   if (scroller.value) observer.observe(scroller.value); void nextTick(emitNearBottomIfNeeded)
 })
 useCardMotion(scroller, () => props.groups, () => props.gridView + props.gridDensity)
@@ -174,8 +144,7 @@ function handleKeydown(e: KeyboardEvent, item: CardLayout) {
   }
 }
 async function focusItem(id: string) {
-  const t = getLayoutByIdMap().get(id), el = scroller.value; if (!t || !el) return
-  const top = Math.max(0, t.y - 16), bottom = t.y + t.height + 16
+  const t = getLayoutByIdMap().get(id), el = scroller.value; if (!t || !el) return; const top = Math.max(0, t.y - 16), bottom = t.y + t.height + 16
   if (top < el.scrollTop) el.scrollTop = top; else if (bottom > el.scrollTop + el.clientHeight) el.scrollTop = bottom - el.clientHeight
   syncScrollPosition(el.scrollTop); await nextTick(); el.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true })
 }
@@ -184,46 +153,28 @@ const brokenSrcs = ref<Record<string, true>>({}), hoverVideoId = ref(''), hoverF
 const markBrokenSrc = (s: string) => { if (s && !brokenSrcs.value[s]) brokenSrcs.value = { ...brokenSrcs.value, [s]: true } }
 const cardHoverState = (i: CardLayout) => hoverVideoId.value === i.id ? (i.item.hoverVideoUrl && hoverFailedSrc.value !== i.item.hoverVideoUrl ? 'v:1' : 'v:0') : hoverWebId.value === i.id ? 'w:1' : ''
 const canHoverPlay = () => !window.matchMedia('(hover: none)').matches && !window.matchMedia('(prefers-reduced-motion: reduce)').matches && document.documentElement.dataset.motionPaused !== 'true'
-const liveId = ref('')
-const HOVER_INTENT_DELAY_MS = 140
-function stopPreview() {
-  window.clearTimeout(hoverIntentTimer)
-  hoverWebId.value = hoverVideoId.value = liveId.value = ''
-}
+const liveId = ref(''); const HOVER_INTENT_DELAY_MS = 140
+function stopPreview() { window.clearTimeout(hoverIntentTimer); hoverWebId.value = hoverVideoId.value = liveId.value = '' }
 function stopIfInspector(e: Event) { if ((e.target as HTMLElement).closest('.inspector')) stopPreview() }
 function scrub(e: PointerEvent) {
   const video = (e.currentTarget as HTMLElement).querySelector('video')
   if (!video || !Number.isFinite(video.duration) || !e.movementX) return
-  const box = video.getBoundingClientRect()
-  video.currentTime = video.duration * Math.min(.999, Math.max(0, (e.clientX-box.left)/box.width))
+  const box = video.getBoundingClientRect(); video.currentTime = video.duration * Math.min(.999, Math.max(0, (e.clientX-box.left)/box.width))
 }
-watch(() => props.primarySelectedId, stopPreview)
-onMounted(() => {
-  document.addEventListener('visibilitychange',stopPreview)
-  window.addEventListener('blur',stopPreview)
-  document.addEventListener('play',stopIfInspector,true)
-})
-onBeforeUnmount(() => {
-  document.removeEventListener('visibilitychange',stopPreview)
-  window.removeEventListener('blur',stopPreview)
-  document.removeEventListener('play',stopIfInspector,true)
-})
+watch(() => props.primarySelectedId, stopPreview); onMounted(() => { document.addEventListener('visibilitychange',stopPreview); window.addEventListener('blur',stopPreview); document.addEventListener('play',stopIfInspector,true) })
+onBeforeUnmount(() => { document.removeEventListener('visibilitychange',stopPreview); window.removeEventListener('blur',stopPreview); document.removeEventListener('play',stopIfInspector,true) })
 function onCardMediaEnter(item: CardLayout) {
   stopPreview()
   if (!canHoverPlay() || props.primarySelectedId === item.id && document.querySelector('.inspector')) return
   window.clearTimeout(hoverIntentTimer)
   hoverIntentTimer = window.setTimeout(() => {
     if (document.hidden || !canHoverPlay() || Array.from(document.querySelectorAll<HTMLMediaElement>('.inspector video,.inspector audio')).some(m => !m.paused)) return
-    liveId.value = item.id
-    const url = item.item.hoverVideoUrl; if (url && url !== hoverFailedSrc.value) hoverVideoId.value = item.id
+    liveId.value = item.id; const url = item.item.hoverVideoUrl; if (url && url !== hoverFailedSrc.value) hoverVideoId.value = item.id
     if (props.gridView !== 'list' && item.item.group.cover.hoverHtmlUrl) hoverWebId.value = item.id
   }, HOVER_INTENT_DELAY_MS)
 }
 const onCardMediaLeave = () => { stopPreview() }
-function playHoverVideo(e: Event) {
-  const video = e.currentTarget as HTMLVideoElement
-  void video.play().catch(() => { if (video.isConnected) hoverFailedSrc.value = video.src })
-}
+function playHoverVideo(e: Event) { const video = e.currentTarget as HTMLVideoElement; void video.play().catch(() => { if (video.isConnected) hoverFailedSrc.value = video.src }) }
 const onHoverVideoError = (i: CardLayout) => { hoverFailedSrc.value = i.item.hoverVideoUrl }
 // 截屏视图里才允许把卡片拖到独立栏「资产库」图标上移入「全部」。
 const { onDragPointerDown } = useItemDragOut({ allowInternalDrop: true, allowLibraryDrop: () => props.dropToLibrary })
@@ -249,8 +200,7 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
           </template>
           <HeldCardImage v-else-if="item.item.thumbUrl && !brokenSrcs[item.item.thumbUrl]" :cover="item.item.group.cover" :alt="item.item.title" :blur-url="item.item.blurUrl" @broken="markBrokenSrc" />
           <img v-else-if="item.item.blurUrl" :src="item.item.blurUrl" alt="" aria-hidden="true" class="media-blurhash" draggable="false" />
-          <div v-else-if="item.item.group.cover.previewText" class="text-placeholder"><p>{{ item.item.group.cover.previewText }}</p></div>
-          <FontSpecimen v-else-if="item.item.isFont" :cover="item.item.group.cover" />
+          <div v-else-if="item.item.group.cover.previewText" class="text-placeholder"><p>{{ item.item.group.cover.previewText }}</p></div><FontSpecimen v-else-if="item.item.isFont" :cover="item.item.group.cover" />
           <div v-else-if="item.item.isEpub" class="epub-cover"><IconSvg name="book" :size="30" class="doc-icon" /></div>
           <div v-else class="doc-placeholder"><IconSvg :name="item.item.placeholderIcon" :size="34" class="doc-icon" /></div>
           <img v-if="liveId === item.id && !item.item.hoverVideoUrl && item.item.group.cover.mediaUrl && ['gif','webp','svg','apng'].includes(extension(item.item.group.cover.ext))" :src="item.item.group.cover.mediaUrl" draggable="false" class="animated-image" alt="" />
@@ -297,12 +247,11 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .media-badges { position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; pointer-events: none; z-index: 2; }
 .badge { border-radius: var(--ds-radius-md); }
 .badge.is-warn { min-height: 20px; padding: 2px 8px; font-size: var(--ds-text-small); line-height: var(--ds-leading-mini); white-space: nowrap; background: var(--ds-danger); color: #fff; }
-/* 窄缩略图收紧角标内距，避开左上角的选中勾。 */
 @container (max-width: 92px) {
-  .media-badges .badge { padding-inline: 4px; }
+.media-badges .badge { padding-inline: 4px; }
 }
 @container (max-width: 50px) {
-  .media-badges .badge { padding-inline: 2px; }
+.media-badges .badge { padding-inline: 2px; }
 }
 .card-body { padding: 8px 4px 0; }
 .card-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-body); line-height: var(--ds-leading-body); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }

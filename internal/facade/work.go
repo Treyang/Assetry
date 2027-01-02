@@ -7,9 +7,7 @@ import (
 
 func (s *Service) GetWorkDesk(ctx context.Context, req core.WorkQuery) (core.WorkDesk, error) {
 	d, err := callStore(s, ctx, func(st *core.LibraryStore) (core.WorkDesk, error) { return st.GetWorkDesk(req) })
-	if err == nil {
-		d.Inspect()
-	}
+	when(err == nil, func() { d.Inspect() })
 	return d, err
 }
 func (s *Service) EditWork(ctx context.Context, req core.WorkEdit) (string, error) {

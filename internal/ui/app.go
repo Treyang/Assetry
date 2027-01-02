@@ -36,8 +36,6 @@ type LaunchOptions struct {
 	ExpandNotchOnLaunch, StartHidden, AllowMultiInstance bool
 	CustomHubDataDir                                     string
 }
-
-// AppController 协调核心、Vue 3 主窗、原生 Metal 挂线、双槽浮窗、插件槽与后台队列。
 type AppController struct {
 	builtinEditors                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   map[string]*mygo.WebView
 	store                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            *core.LibraryStore
@@ -411,9 +409,7 @@ func when(cond bool, fn func()) {
 	}
 }
 func callIf(fn func()) {
-	if fn != nil {
-		fn()
-	}
+	when(fn != nil, func() { fn() })
 }
 func withLock(mu *sync.Mutex, fn func()) { mu.Lock(); defer mu.Unlock(); fn() }
 func lockGet[T any](mu *sync.Mutex, fn func() T) T {
@@ -446,9 +442,6 @@ func newOverlayWindow(title string, r LineRect, view func(*ui.Context)) *mygo.Wi
 	return w
 }
 
-// 水平直挂绳（无弧线），32 像素 2× Retina 整像素对齐：双短夹居中悬挂两张圆角卡片。
-// 预渲染为黑色透明模板，明暗着色交由 macOS 菜单栏。
-//
 //go:embed clothesline.png
 var trayIconPNG []byte
 
@@ -488,10 +481,9 @@ var (
 	vuePluginPageCloseEvent, vuePluginPageResizeEvent = mygo.NewEvent[map[string]string]("assetry:plugin-page-close"), mygo.NewEvent[map[string]string]("assetry:plugin-page-resize")
 	vueToastActionEvent                               = mygo.NewEvent[map[string]string]("assetry:toast-action")
 	vueWorkDropEvent                                  = mygo.NewEvent[map[string]string]("assetry:work-drop")
-	// 031：批量收容提交后发现库内已有同 sha256 副本时异步提醒，不打断批量流程。
-	vueDuplicatesFoundEvent                 = mygo.NewEvent[map[string]string]("assetry:duplicates-found")
-	vueLineFilterEvent, vuePaceChangedEvent = mygo.NewEvent[map[string]string]("assetry:line-filter"), mygo.NewEvent[paceChangedPayload]("assetry:pace-changed")
-	vueShellRegisterOnce                    sync.Once
+	vueDuplicatesFoundEvent                           = mygo.NewEvent[map[string]string]("assetry:duplicates-found")
+	vueLineFilterEvent, vuePaceChangedEvent           = mygo.NewEvent[map[string]string]("assetry:line-filter"), mygo.NewEvent[paceChangedPayload]("assetry:pace-changed")
+	vueShellRegisterOnce                              sync.Once
 )
 
 type paceChangedPayload struct {
@@ -636,8 +628,6 @@ func (a *AppController) showVueMainWindow() {
 	}
 	a.ensureVueShellProtocols()
 	if a.vueWin == nil {
-		// Content 型主窗并排承载受信 Vue 与 Untrusted 插件槽（禁 iframe）；关闭系统轮廓阴影以避免透明外框出现重描边。
-		// macOS 27 交通灯按钮高 14px，Y=17 时圆心 Y=17+7=24px，与 --window-bar-height(48px) 顶栏图标中心严格对齐。
 		a.vueWin = mygo.NewWindow(mygo.WindowOptions{Title: core.AppName, Width: MainWindowWidth, Height: MainWindowHeight, MinWidth: MainWindowMinW, MinHeight: MainWindowMinH, TitleBarStyle: mygo.TitleBarHiddenInset, Transparent: true, DisableShadow: true, TrafficLightPosition: &mygo.Point{X: 70, Y: 17}, StateKey: "main-window", Content: ui.View(a.renderMainWindow)})
 		if vueWV, err := a.vueWin.NewWebView(mygo.WebViewOptions{URL: "assetry-app://app/", Transparent: true}); err != nil {
 			log.Printf("assetry/vue: 创建受信 Vue WebView 失败: %v", err)

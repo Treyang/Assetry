@@ -5,18 +5,15 @@ export const VIRTUAL_BUFFER_PX = 600, SCROLL_BAND_STEP_PX = 150, GALLERY_VIRTUAL
 export const clamp = (v: number, min: number, max: number) => (v < min ? min : v > max ? max : v)
 export const scrollBand = (scrollTop: number, step = SCROLL_BAND_STEP_PX) => !Number.isFinite(scrollTop) || scrollTop <= 0 ? 0 : Math.floor(scrollTop / (Number.isFinite(step) && step > 0 ? step : SCROLL_BAND_STEP_PX)) * (Number.isFinite(step) && step > 0 ? step : SCROLL_BAND_STEP_PX)
 export const computeMaxNodes = (opts: { viewportH: number; minCardH: number; columns: number; buffer?: number }) => clamp(Math.ceil(Math.ceil((Math.max(0, opts.viewportH || 0) + 2 * (opts.buffer ?? VIRTUAL_BUFFER_PX)) / Math.max(1, opts.minCardH || 1)) * Math.max(1, Math.floor(opts.columns || 1)) * 1.5), 40, 400)
-
 export function firstIndexWithEndAtLeast(items: readonly VirtualItem[], from: number): number { let lo = 0, hi = items.length; while (lo < hi) { const m = (lo + hi) >> 1; if (items[m].y + items[m].height >= from) hi = m; else lo = m + 1 }; return lo }
 export function firstIndexWithEndGreaterThan(items: readonly VirtualItem[], from: number): number { let lo = 0, hi = items.length; while (lo < hi) { const m = (lo + hi) >> 1; if (items[m].y + items[m].height > from) hi = m; else lo = m + 1 }; return lo }
 export function firstIndexWithStartAtLeast(items: readonly VirtualItem[], y: number): number { let lo = 0, hi = items.length; while (lo < hi) { const m = (lo + hi) >> 1; if (items[m].y >= y) hi = m; else lo = m + 1 }; return lo }
 export function firstIndexWithStartAfter(items: readonly VirtualItem[], to: number): number { let lo = 0, hi = items.length; while (lo < hi) { const m = (lo + hi) >> 1; if (items[m].y <= to) lo = m + 1; else hi = m }; return lo }
 export function lastIndexWithEndAtMost(items: readonly VirtualItem[], y: number): number { let lo = 0, hi = items.length; while (lo < hi) { const m = (lo + hi) >> 1; if (items[m].y + items[m].height <= y) lo = m + 1; else hi = m }; return lo - 1 }
 export const visibleRangeInColumn = (items: readonly VirtualItem[], from: number, to: number) => { const start = firstIndexWithEndAtLeast(items, from), end = firstIndexWithStartAfter(items, to); return { start, end: end < start ? start : end > items.length ? items.length : end } }
-
 let mergeCursors = new Int32Array(16), mergeEnds = new Int32Array(16)
 export function collectVisible<T extends VirtualItem>(columns: readonly (readonly T[])[], from: number, to: number, maxNodes: number): T[] {
-  const colCount = columns.length; if (colCount === 0) return []
-  const limit = maxNodes > 0 ? Math.floor(maxNodes) : 0
+  const colCount = columns.length; if (colCount === 0) return []; const limit = maxNodes > 0 ? Math.floor(maxNodes) : 0
   if (colCount === 1) {
     const col = columns[0], start = firstIndexWithEndAtLeast(col, from); let end = firstIndexWithStartAfter(col, to)
     if (end <= start) return []; if (limit > 0 && end - start > limit) end = start + limit; return col.slice(start, end)
@@ -41,8 +38,7 @@ export function groupByColumn<T extends VirtualItem>(items: readonly T[], colOf:
 export function findTopAnchorInColumns(columns: readonly (readonly VirtualItem[])[], scrollTop: number): ScrollAnchor | null {
   let best: VirtualItem | null = null
   for (let c = 0; c < columns.length; c++) {
-    const col = columns[c]; if (!col.length) continue
-    const idx = firstIndexWithEndGreaterThan(col, scrollTop)
+    const col = columns[c]; if (!col.length) continue; const idx = firstIndexWithEndGreaterThan(col, scrollTop)
     if (idx < col.length) { const it = col[idx]; if (!best || it.y < best.y || (it.y === best.y && it.x < best.x)) best = it }
   }
   return best ? { id: best.id, deltaY: best.y - scrollTop } : null
@@ -82,8 +78,7 @@ export function findNextInColumns(columns: readonly (readonly VirtualItem[])[], 
     if (dir === 'ArrowDown') { const idx = firstIndexWithStartAtLeast(col, curB - 1); if (idx < len) { const rowY = col[idx].y; for (let i = idx; i < len && col[i].y === rowY; i++) consider(col[i]) } }
     else if (dir === 'ArrowUp') { const idx = lastIndexWithEndAtMost(col, current.y + 1); if (idx >= 0) { const rowY = col[idx].y; for (let i = idx; i >= 0 && col[i].y === rowY; i--) consider(col[i]) } }
     else {
-      const { start, end } = visibleRangeInColumn(col, current.y, curB)
-      let from = Math.max(0, start - 1); if (from > 0) { const py = col[from].y; while (from > 0 && col[from - 1].y === py) from-- }
+      const { start, end } = visibleRangeInColumn(col, current.y, curB); let from = Math.max(0, start - 1); if (from > 0) { const py = col[from].y; while (from > 0 && col[from - 1].y === py) from-- }
       let to = Math.min(len, end + 1); if (to > end && to < len) { const ny = col[to - 1].y; while (to < len && col[to].y === ny) to++ }
       for (let i = from; i < to; i++) consider(col[i])
     }

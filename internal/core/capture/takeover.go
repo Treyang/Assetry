@@ -216,20 +216,17 @@ func (m *Manager) DetectConflict() (Conflict, error) {
 	defer m.mu.Unlock()
 	return m.detectConflictLocked()
 }
-func (m *Manager) detectConflictLocked() (Conflict, error) {
+func (m *Manager) detectConflictLocked() (_ Conflict, err error) {
+	defer catchErr(&err)
 	if m.checker != nil {
 		running, err := m.checker.IsTendederoRunning()
-		if err != nil {
-			return Conflict{}, fmt.Errorf("探测 Tendedero 运行状态失败: %w", err)
-		}
+		checkf(err, "探测 Tendedero 运行状态失败")
 		if running {
 			return Conflict{Kind: ConflictTendederoRunning, Message: "Tendedero 正在运行，截图接管暂停。退出后点「立即接棒」即可接管。"}, nil
 		}
 	}
 	domain, err := m.backend.ReadDomain()
-	if err != nil {
-		return Conflict{}, err
-	}
+	check(err)
 	desktop := DefaultDesktopPath()
 	for _, key := range []string{KeyLocation, KeyLocationScreenshot} {
 		snap, ok := domain[key]
@@ -240,24 +237,18 @@ func (m *Manager) detectConflictLocked() (Conflict, error) {
 	}
 	return Conflict{Kind: ConflictNone}, nil
 }
-
-// commitTakeoverLocked 顺序铁律：先落锁再写偏好并刷新，保证失败时不丢原设置。
-func (m *Manager) commitTakeoverLocked(startedAt string, activate bool) error {
-	if err := m.saveLockLocked(startedAt); err != nil {
-		return err
-	}
-	if err := m.writeOursLocked(); err != nil {
-		return err
-	}
-	if err := m.backend.RefreshSystemCapture(); err != nil {
-		return fmt.Errorf("刷新系统截屏偏好失败（接管值已写入，可稍后重试刷新）: %w", err)
-	}
+func (m *Manager) commitTakeoverLocked(startedAt string, activate bool) (err error) {
+	defer catchErr(&err)
+	check(m.saveLockLocked(startedAt))
+	check(m.writeOursLocked())
+	checkf(m.backend.RefreshSystemCapture(), "刷新系统截屏偏好失败（接管值已写入，可稍后重试刷新）")
 	if activate {
 		m.active = true
 	}
 	return nil
 }
-func (m *Manager) Takeover(confirmCustom bool) (TakeoverResult, error) {
+func (m *Manager) Takeover(confirmCustom bool) (_ TakeoverResult, err error) {
+	defer catchErr(&err)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if strings.TrimSpace(m.oursPath) == "" {
@@ -266,41 +257,29 @@ func (m *Manager) Takeover(confirmCustom bool) (TakeoverResult, error) {
 	ours := NormalizeLocationPath(m.oursPath)
 	m.oursPath = ours
 	lock, exists, err := LoadLockFile(m.lockPath)
-	if err != nil {
-		return TakeoverResult{}, err
-	}
+	check(err)
 	if exists {
 		if lock.PID == m.pid {
 			m.original = snapshotFresh(lock.Original, ours)
-			if err := m.commitTakeoverLocked(lock.StartedAt, true); err != nil {
-				return TakeoverResult{}, err
-			}
+			check(m.commitTakeoverLocked(lock.StartedAt, true))
 			return TakeoverResult{Outcome: TakeoverOutcomeAlreadyActive, OursPath: ours, Message: "截屏接管已在进行中，目标路径已确认。", OriginalLocation: originalLocationOf(m.original)}, nil
 		}
 		if m.lockHeldByAliveOtherLocked(lock) {
 			return TakeoverResult{Outcome: TakeoverOutcomeOwnedByOther, OursPath: ours, Message: fmt.Sprintf("另一 AsseTry 进程（%d）正在接管系统截图，本次未重复接管。", lock.PID)}, nil
 		}
 		domain, derr := m.backend.ReadDomain()
-		if derr != nil {
-			return TakeoverResult{}, derr
-		}
+		check(derr)
 		if cur, ok := domain[KeyLocation]; ok && cur.Present && NormalizeLocationPath(cur.Value) != "" && !EqualLocationPath(cur.Value, lock.OursPath) {
-			if err := m.removeLockLocked(); err != nil {
-				return TakeoverResult{}, err
-			}
+			check(m.removeLockLocked())
 			m.active, m.original = false, nil
 			return TakeoverResult{Outcome: TakeoverOutcomeExternalRespected, OursPath: ours, Message: fmt.Sprintf("AsseTry 上次异常退出后，系统截图位置已被改到「%s」。已尊重该新设置并清理接管记录，未强行覆盖；下次启动可重新接管。", cur.Value)}, nil
 		}
 		m.original = snapshotFresh(lock.Original, ours)
-		if err := m.commitTakeoverLocked(lock.StartedAt, true); err != nil {
-			return TakeoverResult{}, err
-		}
+		check(m.commitTakeoverLocked(lock.StartedAt, true))
 		return TakeoverResult{Outcome: TakeoverOutcomeRecovered, OursPath: ours, Message: "已恢复上次异常退出前的截屏接管，原始截图位置保持不变，退出时将原样还原。", OriginalLocation: originalLocationOf(m.original)}, nil
 	}
 	conflict, err := m.detectConflictLocked()
-	if err != nil {
-		return TakeoverResult{}, err
-	}
+	check(err)
 	if conflict.Kind == ConflictTendederoRunning {
 		return TakeoverResult{Outcome: TakeoverOutcomeConflictTendedero, Conflict: conflict, Message: conflict.Message, OursPath: ours}, nil
 	}
@@ -308,9 +287,7 @@ func (m *Manager) Takeover(confirmCustom bool) (TakeoverResult, error) {
 		return TakeoverResult{Outcome: TakeoverOutcomeConflictCustom, Conflict: conflict, Message: conflict.Message, OursPath: ours}, nil
 	}
 	domain, err := m.backend.ReadDomain()
-	if err != nil {
-		return TakeoverResult{}, err
-	}
+	check(err)
 	m.original = snapshotFresh(domain, ours)
 	if err := m.commitTakeoverLocked("", true); err != nil {
 		if _, hasLock, _ := LoadLockFile(m.lockPath); !hasLock {
@@ -348,11 +325,10 @@ func (m *Manager) RestoreForced() (RestoreResult, error) {
 	defer m.mu.Unlock()
 	return m.restoreLocked(true)
 }
-func (m *Manager) restoreLocked(force bool) (RestoreResult, error) {
+func (m *Manager) restoreLocked(force bool) (_ RestoreResult, err error) {
+	defer catchErr(&err)
 	lock, exists, err := LoadLockFile(m.lockPath)
-	if err != nil {
-		return RestoreResult{}, err
-	}
+	check(err)
 	if !exists && !m.active {
 		return RestoreResult{Outcome: RestoreOutcomeNoTakeover, RestoredKeys: []string{}, SkippedKeys: []string{}, Message: "当前没有生效的截屏接管记录，系统截图位置无需还原。"}, nil
 	}
@@ -370,9 +346,7 @@ func (m *Manager) restoreLocked(force bool) (RestoreResult, error) {
 		return RestoreResult{}, fmt.Errorf("截屏接管目标路径缺失，无法比较还原（锁文件已保留，可用急救命令重试）")
 	}
 	domain, err := m.backend.ReadDomain()
-	if err != nil {
-		return RestoreResult{}, err
-	}
+	check(err)
 	restored, skipped := []string{}, []string{}
 	var errs []error
 	for _, key := range ManagedKeys {
@@ -417,9 +391,7 @@ func (m *Manager) restoreLocked(force bool) (RestoreResult, error) {
 	if len(errs) > 0 {
 		return RestoreResult{Outcome: RestoreOutcomePartial, RestoredKeys: restored, SkippedKeys: skipped, Message: "截图位置还原未完全成功，记录已保留，可再点「立即还原」重试。"}, errors.Join(errs...)
 	}
-	if err := m.removeLockLocked(); err != nil {
-		return RestoreResult{}, err
-	}
+	check(m.removeLockLocked())
 	m.active, m.original = false, nil
 	if len(restored) > 0 && len(skipped) == 0 {
 		return RestoreResult{Outcome: RestoreOutcomeRestored, RestoredKeys: restored, SkippedKeys: skipped, Message: "系统截图位置已原样还原到接管前状态。"}, nil
@@ -429,7 +401,8 @@ func (m *Manager) restoreLocked(force bool) (RestoreResult, error) {
 	}
 	return RestoreResult{Outcome: RestoreOutcomeSkippedUserChanged, RestoredKeys: restored, SkippedKeys: skipped, Message: "系统截图位置已被手动更改，AsseTry 已尊重新位置并清理接管记录，未覆写任何设置。"}, nil
 }
-func (m *Manager) CheckExternalOverride() (bool, string, error) {
+func (m *Manager) CheckExternalOverride() (_ bool, _ string, err error) {
+	defer catchErr(&err)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	lock, exists, err := LoadLockFile(m.lockPath)
@@ -444,16 +417,12 @@ func (m *Manager) CheckExternalOverride() (bool, string, error) {
 		return false, "", fmt.Errorf("截屏接管目标路径缺失，无法检测外部篡改")
 	}
 	domain, err := m.backend.ReadDomain()
-	if err != nil {
-		return false, "", err
-	}
+	check(err)
 	cur, ok := domain[KeyLocation]
 	if ok && cur.Present && EqualLocationPath(cur.Value, ours) {
 		return false, "", nil
 	}
-	if err := m.removeLockLocked(); err != nil {
-		return false, "", err
-	}
+	check(m.removeLockLocked())
 	m.active, m.original = false, nil
 	curText := "（已删除该设置）"
 	if ok && cur.Present && strings.TrimSpace(cur.Value) != "" {
@@ -474,17 +443,14 @@ func (m *Manager) removeLockLocked() error {
 	}
 	return nil
 }
-func (m *Manager) saveLockLocked(startedAt string) error {
+func (m *Manager) saveLockLocked(startedAt string) (err error) {
+	defer catchErr(&err)
 	if strings.TrimSpace(startedAt) == "" {
 		startedAt = m.nowFn().Format(time.RFC3339)
 	}
 	data, err := json.MarshalIndent(LockFile{PID: m.pid, StartedAt: startedAt, AppVersion: m.version, Exe: m.exe, OursPath: NormalizeLocationPath(m.oursPath), Original: snapshotManaged(m.original)}, "", "  ")
-	if err != nil {
-		return fmt.Errorf("序列化截屏接管锁失败: %w", err)
-	}
-	if err := appconfig.WriteConfigFileAtomic(m.lockPath, data); err != nil {
-		return fmt.Errorf("写入截屏接管锁失败: %w", err)
-	}
+	checkf(err, "序列化截屏接管锁失败")
+	checkf(appconfig.WriteConfigFileAtomic(m.lockPath, data), "写入截屏接管锁失败")
 	return nil
 }
 func (m *Manager) writeOursLocked() error {
@@ -668,20 +634,40 @@ func WaitFileStable(ctx context.Context, path string, stableWindow time.Duration
 		}
 	}
 }
-func checkStableOnce(ctx context.Context, path string, stableWindow time.Duration) (bool, string, error) {
+func checkStableOnce(ctx context.Context, path string, stableWindow time.Duration) (_ bool, _ string, err error) {
+	defer catchErr(&err)
 	first, err := os.Stat(path)
-	if err != nil {
-		return false, "", fmt.Errorf("等待文件稳定时读取状态失败: %w", err)
-	}
+	checkf(err, "等待文件稳定时读取状态失败")
 	select {
 	case <-ctx.Done():
 		return false, "", ctx.Err()
 	case <-time.After(stableWindow):
 	}
 	second, err := os.Stat(path)
-	if err != nil {
-		return false, "", fmt.Errorf("等待文件稳定时读取状态失败: %w", err)
-	}
+	checkf(err, "等待文件稳定时读取状态失败")
 	complete, format, verr := VerifyFileComplete(path)
 	return complete && first.Size() == second.Size() && first.ModTime().Equal(second.ModTime()), format, verr
 }
+
+type tryErr struct{ err error }
+
+func catchErr(errp *error) {
+	if r := recover(); r != nil {
+		if te, ok := r.(tryErr); ok {
+			*errp = te.err
+			return
+		}
+		panic(r)
+	}
+}
+func check(err error) {
+	if err != nil {
+		panic(tryErr{err})
+	}
+}
+func checkf(err error, format string, args ...any) {
+	if err != nil {
+		panic(tryErr{fmt.Errorf(format+": %w", append(args, err)...)})
+	}
+}
+func must[T any](v T, err error) T { check(err); return v }

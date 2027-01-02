@@ -1,27 +1,14 @@
 (() => {
   'use strict';
-
   const ALLOWED_ORIGINS = new Set(['https://x.com', 'https://twitter.com']), EXPECTED_ORIGIN = window.location.origin;
   if (!ALLOWED_ORIGINS.has(EXPECTED_ORIGIN)) return;
-  const BOOKMARK_URL_RE = /\/(?:i\/api\/)?graphql\/[^/]+\/(Bookmarks|BookmarkFolderTimeline)(?:[/?#]|$)/;
-  const INIT_ATTR = 'data-assetry-bridge-init', MAX_BODY_CHARS = 16 * 1024 * 1024;
-  const randomHex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, '0')).join('');
-  const CHANNEL_ID = randomHex(24), CHANNEL_SEED = randomHex(32);
+  const BOOKMARK_URL_RE = /\/(?:i\/api\/)?graphql\/[^/]+\/(Bookmarks|BookmarkFolderTimeline)(?:[/?#]|$)/; const INIT_ATTR = 'data-assetry-bridge-init', MAX_BODY_CHARS = 16 * 1024 * 1024;
+  const randomHex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, '0')).join(''); const CHANNEL_ID = randomHex(24), CHANNEL_SEED = randomHex(32);
   let lastVerifiedSeq = 0, handshakeAcked = false;
-
-  const publishHandshake = () => {
-    if (!document.documentElement) return false;
-    document.documentElement.setAttribute(INIT_ATTR, JSON.stringify({ c: CHANNEL_ID, s: CHANNEL_SEED }));
-    return true;
-  };
+  const publishHandshake = () => { if (!document.documentElement) return false; document.documentElement.setAttribute(INIT_ATTR, JSON.stringify({ c: CHANNEL_ID, s: CHANNEL_SEED })); return true; };
   const clearHandshake = () => document.documentElement?.removeAttribute(INIT_ATTR);
-  if (!publishHandshake()) {
-    const onReady = () => { if (publishHandshake()) document.removeEventListener('readystatechange', onReady); };
-    document.addEventListener('readystatechange', onReady);
-  }
-  window.setTimeout(clearHandshake, 1500);
-  document.addEventListener('DOMContentLoaded', clearHandshake, { once: true });
-
+  if (!publishHandshake()) { const onReady = () => { if (publishHandshake()) document.removeEventListener('readystatechange', onReady); }; document.addEventListener('readystatechange', onReady); }
+  window.setTimeout(clearHandshake, 1500); document.addEventListener('DOMContentLoaded', clearHandshake, { once: true });
   const SHA256_K = new Uint32Array([
     0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
     0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
@@ -33,48 +20,35 @@
     0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
   ]);
   function sha256Hex(input) {
-    const data = new TextEncoder().encode(String(input)), bitLen = data.length * 8, paddedLen = (((data.length + 9 + 63) >> 6) << 6);
-    const buf = new Uint8Array(paddedLen); buf.set(data); buf[data.length] = 0x80;
+    const data = new TextEncoder().encode(String(input)), bitLen = data.length * 8, paddedLen = (((data.length + 9 + 63) >> 6) << 6); const buf = new Uint8Array(paddedLen); buf.set(data); buf[data.length] = 0x80;
     const view = new DataView(buf.buffer); view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false); view.setUint32(paddedLen - 4, bitLen >>> 0, false);
-    const hash = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
-    const w = new Uint32Array(64), rotr = (x, n) => (x >>> n) | (x << (32 - n));
+    const hash = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]); const w = new Uint32Array(64), rotr = (x, n) => (x >>> n) | (x << (32 - n));
     for (let off = 0; off < paddedLen; off += 64) {
       for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4, false);
       for (let i = 16; i < 64; i++) { const a = w[i - 15], b = w[i - 2]; w[i] = (w[i - 16] + (rotr(a, 7) ^ rotr(a, 18) ^ (a >>> 3)) + w[i - 7] + (rotr(b, 17) ^ rotr(b, 19) ^ (b >>> 10))) >>> 0; }
       let [a, b, c, d, e, f, g, h] = hash;
       for (let i = 0; i < 64; i++) {
-        const t1 = (h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + SHA256_K[i] + w[i]) >>> 0;
-        const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+        const t1 = (h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + SHA256_K[i] + w[i]) >>> 0; const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
         [a, b, c, d, e, f, g, h] = [(t1 + t2) >>> 0, a, b, c, (d + t1) >>> 0, e, f, g];
       }
       [a, b, c, d, e, f, g, h].forEach((v, i) => { hash[i] = (hash[i] + v) >>> 0; });
     }
     return Array.from(hash, (v) => v.toString(16).padStart(8, '0')).join('');
   }
-  function constantTimeEqual(a, b) {
-    if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
-    let diff = 0; for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-    return diff === 0;
-  }
-
+  function constantTimeEqual(a, b) { if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false; let diff = 0; for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i); return diff === 0; }
   function verifyEnvelope(event) {
     const msg = event.data, payload = msg?.payload;
     if (event.source !== window || event.origin !== EXPECTED_ORIGIN || !ALLOWED_ORIGINS.has(event.origin) ||
         !msg || typeof msg !== 'object' || !constantTimeEqual(msg.channel, CHANNEL_ID) ||
         !['HANDSHAKE_ACK', 'X_BOOKMARK_RESPONSE'].includes(msg.type) || !Number.isSafeInteger(msg.seq) || msg.seq <= lastVerifiedSeq ||
         !payload || typeof payload !== 'object') return null;
-    const url = typeof payload.url === 'string' ? payload.url : '', status = typeof payload.status === 'number' ? payload.status : 0;
-    const bodyText = typeof payload.bodyText === 'string' ? payload.bodyText : '';
+    const url = typeof payload.url === 'string' ? payload.url : '', status = typeof payload.status === 'number' ? payload.status : 0; const bodyText = typeof payload.bodyText === 'string' ? payload.bodyText : '';
     if (bodyText.length > MAX_BODY_CHARS) return null;
     const proof = `${CHANNEL_SEED}|${CHANNEL_ID}|${msg.seq}|${msg.type}|${url}|${status}|${bodyText.length}|${bodyText.slice(0, 256)}|${bodyText.slice(-128)}`;
     if (!constantTimeEqual(msg.proof, sha256Hex(proof))) return null;
-    if (msg.type === 'X_BOOKMARK_RESPONSE') {
-      try { const p = new URL(url); if (!ALLOWED_ORIGINS.has(p.origin) || !BOOKMARK_URL_RE.test(p.pathname)) return null; }
-      catch (_) { return null; }
-    }
+    if (msg.type === 'X_BOOKMARK_RESPONSE') { try { const p = new URL(url); if (!ALLOWED_ORIGINS.has(p.origin) || !BOOKMARK_URL_RE.test(p.pathname)) return null; } catch (_) { return null; } }
     lastVerifiedSeq = msg.seq; return msg;
   }
-
   function compareSortIndexDesc(a, b) {
     const l = typeof a === 'string' && /^\d+$/.test(a) ? a : '', r = typeof b === 'string' && /^\d+$/.test(b) ? b : '';
     if (l && r) { const x = BigInt(l), y = BigInt(r); return x > y ? -1 : x < y ? 1 : 0; }
@@ -128,8 +102,7 @@
     const rawList = [legacy?.extended_entities?.media, legacy?.entities?.media].find(Array.isArray) || [], items = [];
     for (const m of rawList) {
       if (!m || typeof m !== 'object') continue;
-      const rawUrl = m.media_url_https || m.media_url || '', url = buildOriginalPhotoUrl(rawUrl);
-      const width = m.original_info?.width || m.sizes?.large?.w || 0, height = m.original_info?.height || m.sizes?.large?.h || 0;
+      const rawUrl = m.media_url_https || m.media_url || '', url = buildOriginalPhotoUrl(rawUrl); const width = m.original_info?.width || m.sizes?.large?.w || 0, height = m.original_info?.height || m.sizes?.large?.h || 0;
       if (m.type === 'photo' && (url || rawUrl)) {
         items.push({ type: 'photo', url: url || rawUrl, fallback_url: rawUrl, width, height, alt_text: typeof m.ext_alt_text === 'string' ? m.ext_alt_text : '' });
       } else if (['video', 'animated_gif'].includes(m.type)) {
@@ -140,12 +113,10 @@
     return items;
   }
   function extractSingleTweet(tweetRaw, folderName, includeQuoted = true) {
-    const tweet = unwrapTweetResult(tweetRaw); if (!tweet) return null;
-    const legacy = tweet.legacy || {}, tweetId = String(tweet.rest_id || legacy.id_str || '').trim(); if (!tweetId) return null;
+    const tweet = unwrapTweetResult(tweetRaw); if (!tweet) return null; const legacy = tweet.legacy || {}, tweetId = String(tweet.rest_id || legacy.id_str || '').trim(); if (!tweetId) return null;
     const user = extractUserInfo(tweet), note = tweet.note_tweet?.note_tweet_results?.result;
     const entities = [...(Array.isArray(note?.entity_set?.urls) ? note.entity_set.urls : []), ...(Array.isArray(legacy.entities?.urls) ? legacy.entities.urls : [])];
-    const ms = legacy.created_at ? Date.parse(legacy.created_at) : Number.NaN;
-    const created = Number.isFinite(ms) ? { iso: new Date(ms).toISOString(), ms } : { iso: legacy.created_at ? String(legacy.created_at) : '', ms: 0 };
+    const ms = legacy.created_at ? Date.parse(legacy.created_at) : Number.NaN; const created = Number.isFinite(ms) ? { iso: new Date(ms).toISOString(), ms } : { iso: legacy.created_at ? String(legacy.created_at) : '', ms: 0 };
     const q = includeQuoted && tweet.quoted_status_result?.result ? extractSingleTweet(tweet.quoted_status_result.result, '', false) : null;
     return {
       tweet_id: tweetId, author_handle: user.handle, author_name: user.name, author_avatar: user.avatar,
@@ -155,7 +126,6 @@
       media: extractMediaList(legacy), folder_name: folderName || ''
     };
   }
-
   const GENERIC_HEADINGS = new Set(['bookmarks', 'all bookmarks', 'bookmark folders', '书签', '所有书签', '全部书签', '书签文件夹', 'home', '主页', 'x', 'twitter']);
   const isGenericHeading = (t) => { const c = String(t || '').trim().toLowerCase(); return !c || GENERIC_HEADINGS.has(c); };
   const isFolderBookmarkPage = () => { const m = (window.location.pathname || '').match(/^\/i\/bookmarks\/([^/?#]+)/); return Boolean(m && !['all', 'folders'].includes(m[1].toLowerCase())); };
@@ -177,16 +147,10 @@
     for (const ins of findTimelineInstructions(jsonData)) {
       if (!ins || typeof ins !== 'object') continue;
       if (ins.type === 'TimelineAddEntries' && Array.isArray(ins.entries)) entries.push(...ins.entries.filter((e) => e && typeof e === 'object'));
-      else if (ins.type === 'TimelineAddToModule' && Array.isArray(ins.moduleItems)) {
-        for (const it of ins.moduleItems) if (it?.item) entries.push({ entryId: it.entryId || '', sortIndex: it.sortIndex || '0', content: it.item });
-      }
+      else if (ins.type === 'TimelineAddToModule' && Array.isArray(ins.moduleItems)) { for (const it of ins.moduleItems) if (it?.item) entries.push({ entryId: it.entryId || '', sortIndex: it.sortIndex || '0', content: it.item }); }
     }
-    entries.sort((a, b) => compareSortIndexDesc(a.sortIndex, b.sortIndex));
-    const tweets = [], seen = new Set();
-    const collect = (res, sortIndex) => {
-      const t = extractSingleTweet(res, folderName, true);
-      if (t && !seen.has(t.tweet_id)) { seen.add(t.tweet_id); tweets.push({ ...t, sort_index: String(sortIndex || '') }); }
-    };
+    entries.sort((a, b) => compareSortIndexDesc(a.sortIndex, b.sortIndex)); const tweets = [], seen = new Set();
+    const collect = (res, sortIndex) => { const t = extractSingleTweet(res, folderName, true); if (t && !seen.has(t.tweet_id)) { seen.add(t.tweet_id); tweets.push({ ...t, sort_index: String(sortIndex || '') }); } };
     for (const e of entries) {
       const c = e.content;
       if (!c || typeof c !== 'object' || String(e.entryId || '').startsWith('cursor-') || c.entryType === 'TimelineTimelineCursor' || c.__typename === 'TimelineTimelineCursor') continue;
@@ -196,7 +160,6 @@
     }
     return { tweets, folderName, isFolderTimeline };
   }
-
   let toastHost = null, toastTextEl = null, toastDotEl = null, toastTimer = null;
   function showPageToast(text, level = 'info') {
     if (!document.body || !text) return;
@@ -205,20 +168,15 @@
       toastHost.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147483647;pointer-events:none;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;';
       const shadow = toastHost.attachShadow({ mode: 'closed' }), style = document.createElement('style');
       style.textContent = '.pill{display:inline-flex;align-items:center;gap:8px;max-width:340px;padding:10px 14px;border-radius:12px;background:rgba(20,22,26,.94);color:#f4f7f6;font-size:13px;line-height:1.4;box-shadow:0 10px 28px rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.12);transition:opacity .2s,transform .2s;opacity:0;transform:translateY(8px)}.pill.visible{opacity:1;transform:translateY(0)}.dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto;background:#2bb3a3}.dot.warn{background:#f59e0b}.dot.error{background:#ef4444}.dot.success{background:#10b981}';
-      const pill = document.createElement('div'); pill.className = 'pill';
-      toastDotEl = document.createElement('span'); toastTextEl = document.createElement('span'); toastDotEl.className = 'dot';
+      const pill = document.createElement('div'); pill.className = 'pill'; toastDotEl = document.createElement('span'); toastTextEl = document.createElement('span'); toastDotEl.className = 'dot';
       pill.append(toastDotEl, toastTextEl); shadow.append(style, pill); document.body.appendChild(toastHost); toastHost._pill = pill;
     }
-    toastDotEl.className = `dot ${level}`; toastTextEl.textContent = text; toastHost._pill.classList.add('visible');
-    window.clearTimeout(toastTimer); toastTimer = window.setTimeout(() => toastHost?._pill.classList.remove('visible'), 3600);
+    toastDotEl.className = `dot ${level}`; toastTextEl.textContent = text; toastHost._pill.classList.add('visible'); window.clearTimeout(toastTimer); toastTimer = window.setTimeout(() => toastHost?._pill.classList.remove('visible'), 3600);
   }
-
   const scrollState = { active: false, mode: 'incremental', timerId: null, stagnantRounds: 0, lastHeight: 0, lastScrollY: 0, lastCaptureAt: 0, batchesCaptured: 0 };
-  const isBookmarksRoute = () => /^\/i\/bookmarks(?:\/|$)/.test(window.location.pathname || '');
-  const report = (type, payload) => chrome.runtime.sendMessage({ type, payload }).catch(() => {});
+  const isBookmarksRoute = () => /^\/i\/bookmarks(?:\/|$)/.test(window.location.pathname || ''); const report = (type, payload) => chrome.runtime.sendMessage({ type, payload }).catch(() => {});
   function stopAutoScroll(reason = 'user_stopped', message = '') {
-    window.clearTimeout(scrollState.timerId); scrollState.timerId = null;
-    const wasActive = scrollState.active; Object.assign(scrollState, { active: false, stagnantRounds: 0 });
+    window.clearTimeout(scrollState.timerId); scrollState.timerId = null; const wasActive = scrollState.active; Object.assign(scrollState, { active: false, stagnantRounds: 0 });
     if (wasActive) {
       if (message) showPageToast(message, reason === 'rate_limited' ? 'warn' : reason === 'error' ? 'error' : 'success');
       report('AUTO_SCROLL_STATE', { active: false, mode: scrollState.mode, reason, message: message || '已停止自动滚动' });
@@ -229,10 +187,8 @@
     scrollState.timerId = window.setTimeout(() => {
       if (!scrollState.active) return;
       if (!isBookmarksRoute()) return stopAutoScroll('route_changed', '已离开书签页，自动滚动已停止');
-      const h = document.documentElement.scrollHeight, y = window.scrollY, vp = window.innerHeight || 800;
-      window.scrollTo({ top: Math.min(y + Math.round(vp * (0.75 + Math.random() * 0.2)), Math.max(0, h - vp)), behavior: 'smooth' });
-      const stagnant = h <= scrollState.lastHeight + 20 && Math.abs(y - scrollState.lastScrollY) <= 10 && Date.now() - scrollState.lastCaptureAt > 8500;
-      scrollState.stagnantRounds = stagnant ? scrollState.stagnantRounds + 1 : 0;
+      const h = document.documentElement.scrollHeight, y = window.scrollY, vp = window.innerHeight || 800; window.scrollTo({ top: Math.min(y + Math.round(vp * (0.75 + Math.random() * 0.2)), Math.max(0, h - vp)), behavior: 'smooth' });
+      const stagnant = h <= scrollState.lastHeight + 20 && Math.abs(y - scrollState.lastScrollY) <= 10 && Date.now() - scrollState.lastCaptureAt > 8500; scrollState.stagnantRounds = stagnant ? scrollState.stagnantRounds + 1 : 0;
       Object.assign(scrollState, { lastHeight: h, lastScrollY: y });
       if (scrollState.stagnantRounds >= 4) stopAutoScroll('reached_bottom', '已滚动至书签底部，同步完成');
       else scheduleNextScrollStep();
@@ -242,15 +198,12 @@
     if (!isBookmarksRoute()) return { ok: false, error: '当前页面不是 X 书签页（x.com/i/bookmarks）' };
     window.clearTimeout(scrollState.timerId);
     Object.assign(scrollState, { active: true, mode: mode === 'full' ? 'full' : 'incremental', stagnantRounds: 0, lastHeight: document.documentElement.scrollHeight, lastScrollY: window.scrollY, lastCaptureAt: Date.now() });
-    showPageToast(`AsseTry：已开始${scrollState.mode === 'full' ? '全量同步' : '快速增量同步'}（慢速滚动中）`, 'info');
-    scheduleNextScrollStep(); return { ok: true, mode: scrollState.mode };
+    showPageToast(`AsseTry：已开始${scrollState.mode === 'full' ? '全量同步' : '快速增量同步'}（慢速滚动中）`, 'info'); scheduleNextScrollStep(); return { ok: true, mode: scrollState.mode };
   }
-
   window.addEventListener('message', (event) => {
     const v = verifyEnvelope(event); if (!v) return;
     if (v.type === 'HANDSHAKE_ACK') { handshakeAcked = true; clearHandshake(); return; }
-    const p = v.payload; Object.assign(scrollState, { lastCaptureAt: Date.now(), stagnantRounds: 0 });
-    const parsed = parseBookmarkGraphQL(p.bodyText, p.url);
+    const p = v.payload; Object.assign(scrollState, { lastCaptureAt: Date.now(), stagnantRounds: 0 }); const parsed = parseBookmarkGraphQL(p.bodyText, p.url);
     if (parsed.tweets.length) scrollState.batchesCaptured++;
     report('X_BOOKMARKS_CAPTURED', { tweets: parsed.tweets, folderName: parsed.folderName, isFolderTimeline: parsed.isFolderTimeline, httpStatus: p.status, rateLimit: p.rateLimit || {}, requestUrl: p.url, pageUrl: window.location.href, autoScrollMode: scrollState.active ? scrollState.mode : null });
   });

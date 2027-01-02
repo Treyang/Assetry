@@ -39,12 +39,8 @@ type (
 )
 
 var (
-	optionalItemSelectCols = []struct{ name, fallback string }{
-		{"external_source", "'' AS external_source"}, {"uid", "'' AS uid"}, {"mount_id", "0 AS mount_id"},
-		{"space", "'mount' AS space"}, {"asset_tier", "'' AS asset_tier"}, {"tier_locked", "0 AS tier_locked"},
-		{"pixel_w", "0 AS pixel_w"}, {"pixel_h", "0 AS pixel_h"},
-	}
-	smallDBIDs = func() [smallDBIDCacheSize]string {
+	optionalItemSelectCols = []struct{ name, fallback string }{{"external_source", "'' AS external_source"}, {"uid", "'' AS uid"}, {"mount_id", "0 AS mount_id"}, {"space", "'mount' AS space"}, {"asset_tier", "'' AS asset_tier"}, {"tier_locked", "0 AS tier_locked"}, {"pixel_w", "0 AS pixel_w"}, {"pixel_h", "0 AS pixel_h"}}
+	smallDBIDs             = func() [smallDBIDCacheSize]string {
 		var t [smallDBIDCacheSize]string
 		for i := range t {
 			t[i] = "a-" + strconv.Itoa(i)
@@ -91,14 +87,10 @@ func (s *LibraryStore) itemIdx(id string) (int, error) {
 	}
 	return -1, fmt.Errorf("找不到条目: %s", id)
 }
-func (s *LibraryStore) writableItem(action, id string) (int, model.AssetItem, error) {
-	if err := s.requireDBWritable(action); err != nil {
-		return -1, model.AssetItem{}, err
-	}
-	idx, err := s.itemIdx(id)
-	if err != nil {
-		return -1, model.AssetItem{}, err
-	}
+func (s *LibraryStore) writableItem(action, id string) (_ int, _ model.AssetItem, err error) {
+	defer catchErr(&err)
+	check(s.requireDBWritable(action))
+	idx := must(s.itemIdx(id))
 	return idx, s.baseItems[idx], nil
 }
 func (d *dbStore) itemsTableColumns(ctx context.Context) (map[string]bool, error) {
@@ -191,8 +183,7 @@ func (d *dbStore) updateItemMutable(ctx context.Context, item model.AssetItem) (
 	defer catchErr(&err)
 	id := itemDBID(item)
 	guardf(id <= 0, "条目尚未落库，无法更新: %s", item.ID)
-	existingBody := must(d.queryStr(ctx, "读取条目正文", `SELECT body FROM items WHERE id = ?`, id))
-	updatedAtMs := pick(item.UpdatedAt.UnixMilli() > 0, item.UpdatedAt.UnixMilli(), time.Now().UnixMilli())
+	existingBody, updatedAtMs := must(d.queryStr(ctx, "读取条目正文", `SELECT body FROM items WHERE id = ?`, id)), pick(item.UpdatedAt.UnixMilli() > 0, item.UpdatedAt.UnixMilli(), time.Now().UnixMilli())
 	var stmts []sqlite.Statement
 	if item.Kind == model.AssetKindNote && !model.IsXPostItem(item) {
 		existingBody = item.Note
@@ -284,8 +275,7 @@ func (d *dbStore) setItemOCR(ctx context.Context, item model.AssetItem) (err err
 	defer catchErr(&err)
 	id := itemDBID(item)
 	guardf(id <= 0, "条目尚未落库，无法写入 OCR 状态: %s", item.ID)
-	existingBody := must(d.queryStr(ctx, "读取条目正文", `SELECT body FROM items WHERE id = ?`, id))
-	updatedAtMs := pick(item.UpdatedAt.UnixMilli() > 0, item.UpdatedAt.UnixMilli(), time.Now().UnixMilli())
+	existingBody, updatedAtMs := must(d.queryStr(ctx, "读取条目正文", `SELECT body FROM items WHERE id = ?`, id)), pick(item.UpdatedAt.UnixMilli() > 0, item.UpdatedAt.UnixMilli(), time.Now().UnixMilli())
 	stmts := []sqlite.Statement{stmt(`UPDATE items SET ocr_status = ?, ocr_error = ?, ocr_attempts = ?, updated_at = ? WHERE id = ?`, string(item.OCR.Kind), schema.NullableString(item.OCR.Error), item.OCR.Attempts, updatedAtMs, id), stmt(`DELETE FROM ocr_text WHERE item_id = ?`, id)}
 	if item.OCR.Kind == model.OCRStatusReady && item.OCR.Text != "" {
 		stmts = append(stmts, stmt(`INSERT INTO ocr_text(item_id, text) VALUES (?, ?)`, id, item.OCR.Text))
@@ -399,7 +389,15 @@ func fillItemFilePath(item *model.AssetItem, row []any, loc libfs.LibraryLocatio
 	if fileRoot == "" {
 		return
 	}
-	item.LocalFilePath = filepath.Join(fileRoot, filepath.FromSlash(relPath))
+	if filepath.Separator == '/' && relPath[0] != '/' && !strings.Contains(relPath, "..") && !strings.Contains(relPath, "//") && !strings.ContainsRune(relPath, '\\') {
+		if strings.HasSuffix(fileRoot, "/") {
+			item.LocalFilePath = fileRoot + relPath
+		} else {
+			item.LocalFilePath = fileRoot + "/" + relPath
+		}
+	} else {
+		item.LocalFilePath = filepath.Join(fileRoot, filepath.FromSlash(relPath))
+	}
 	if loc.RootPath != "" {
 		item.ThumbPath = thumbDisplayPath(&loc, *item, item.ThumbStatus)
 	}
@@ -423,25 +421,41 @@ func (d *dbStore) attachTags(ctx context.Context, items []model.AssetItem, scope
 		return nil
 	}
 	filter, args := scopeWhere("item_id", scope)
-	rows, err := d.db.Query(ctx, `SELECT it.item_id, t.name FROM item_tags it JOIN tags t ON t.id = it.tag_id`+filter+` ORDER BY t.name`, args...)
+	rows, err := d.db.Query(ctx, `SELECT it.item_id, t.name FROM item_tags it JOIN tags t ON t.id = it.tag_id`+filter+` ORDER BY it.item_id, t.name`, args...)
 	if err != nil {
 		return fmt.Errorf("读取标签关联失败: %w", err)
 	}
 	if len(rows.Values) == 0 {
 		return nil
 	}
-	tagMap := make(map[int64][]string, len(rows.Values))
-	for _, r := range rows.Values {
-		if len(r) == 2 {
-			id := rowInt(r, 0)
-			tagMap[id] = append(tagMap[id], rowStr(r, 1))
-		}
-	}
+	idxByID := make(map[int64]int, len(items))
 	for i := range items {
-		if tags, ok := tagMap[parseDBID(items[i].ID)]; ok {
-			items[i].Tags = tags
+		if id := parseDBID(items[i].ID); id > 0 {
+			idxByID[id] = i
 		}
 	}
+	allTags := make([]string, 0, len(rows.Values))
+	var curID int64 = -1
+	start := 0
+	flush := func() {
+		if curID > 0 && len(allTags) > start {
+			if idx, ok := idxByID[curID]; ok {
+				items[idx].Tags = allTags[start:len(allTags):len(allTags)]
+			}
+		}
+	}
+	for _, r := range rows.Values {
+		if len(r) < 2 {
+			continue
+		}
+		id := rowInt(r, 0)
+		if id != curID {
+			flush()
+			curID, start = id, len(allTags)
+		}
+		allTags = append(allTags, rowStr(r, 1))
+	}
+	flush()
 	return nil
 }
 func (d *dbStore) attachOCR(ctx context.Context, items []model.AssetItem, scope []int64) error {
@@ -688,10 +702,8 @@ func (d *dbStore) cleanLegacyFailedOCRFTSOnce(ctx context.Context, items []model
 }
 func (d *dbStore) rebuildAllFTS(ctx context.Context, items []model.AssetItem) (err error) {
 	defer catchErr(&err)
-	bodyRows := mustWrap(d.db.Query(ctx, `SELECT id, IFNULL(body, '') FROM items WHERE deleted_at IS NULL`))("读取条目正文用于重建 FTS 失败")
-	ocrRows := mustWrap(d.db.Query(ctx, `SELECT item_id, text FROM ocr_text`))("读取条目 OCR 正文用于重建 FTS 失败")
-	bodies, ocrTexts := rowsToStrMap(bodyRows), rowsToStrMap(ocrRows)
-	stmts := append(make([]sqlite.Statement, 0, len(items)+3), stmt(`DELETE FROM ocr_text WHERE item_id IN (SELECT id FROM items WHERE ocr_status <> ?)`, string(model.OCRStatusReady)), stmt(`DELETE FROM items_fts`))
+	bodyRows, ocrRows := mustWrap(d.db.Query(ctx, `SELECT id, IFNULL(body, '') FROM items WHERE deleted_at IS NULL`))("读取条目正文用于重建 FTS 失败"), mustWrap(d.db.Query(ctx, `SELECT item_id, text FROM ocr_text`))("读取条目 OCR 正文用于重建 FTS 失败")
+	bodies, ocrTexts, stmts := rowsToStrMap(bodyRows), rowsToStrMap(ocrRows), append(make([]sqlite.Statement, 0, len(items)+3), stmt(`DELETE FROM ocr_text WHERE item_id IN (SELECT id FROM items WHERE ocr_status <> ?)`, string(model.OCRStatusReady)), stmt(`DELETE FROM items_fts`))
 	for _, it := range items {
 		if dbID := itemDBID(it); dbID > 0 {
 			if it.OCR.Kind == model.OCRStatusReady && it.OCR.Text == "" {

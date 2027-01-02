@@ -22,37 +22,24 @@ import PluginSlotHost from './PluginSlotHost.vue'
 import CopyMorphButton from './CopyMorphButton.vue'
 import SimilarItemsSection from './SimilarItemsSection.vue'
 const props = defineProps<{
-  relatedTag?: string
-  item: ItemDetailDTO; tags: string[]; allTags?: TagCountDTO[]; tagCatalog?: TagCatalog; isReadOnly: boolean; loading: boolean; mounts: MountDTO[]; libraryReadOnly: boolean
-  displayed?: boolean; refreshKey?: number; workRevision?: number
-  pluginSections?: InspectorSectionOption[]; suppressed?: boolean; pluginResizeHeights?: Record<string, number>
+  relatedTag?: string; item: ItemDetailDTO; tags: string[]; allTags?: TagCountDTO[]; tagCatalog?: TagCatalog; isReadOnly: boolean; loading: boolean; mounts: MountDTO[]; libraryReadOnly: boolean
+  displayed?: boolean; refreshKey?: number; workRevision?: number; pluginSections?: InspectorSectionOption[]; suppressed?: boolean; pluginResizeHeights?: Record<string, number>
 }>()
 const emit = defineEmits<{
-  work: [id: string]
-  'reject-tag': [id: string]
-  move: [target: string]; edit: [file: TextFileDTO]; close: []; 'update-meta': [payload: { itemId: string; title?: string; note?: string }]
-  'toggle-tier': [payload: { itemId: string; tier: 'asset' | 'source' }]
-  'add-tag': [payload: { itemId: string; tag: string }]; 'remove-tag': [payload: { itemId: string; tag: string }]
-  'open-item': [payload: { itemId: string; action: OpenAction }]; 'copy-ref': [payload: { itemId: string; kind: CopyRefKind }]
-  'delete-item': [itemId: string]; 'jump-to-item': [uid: string]; 'item-updated': [item: ItemDetailDTO]
-  toast: [message: string]; 'save-to-asset': [payload: { itemId: string; targetMountUid: string }]
-  'plugin-section-open': [open: boolean]
+  work: [id: string]; 'reject-tag': [id: string]; move: [target: string]; edit: [file: TextFileDTO]; close: []; 'update-meta': [payload: { itemId: string; title?: string; note?: string }]
+  'toggle-tier': [payload: { itemId: string; tier: 'asset' | 'source' }]; 'add-tag': [payload: { itemId: string; tag: string }]; 'remove-tag': [payload: { itemId: string; tag: string }]
+  'open-item': [payload: { itemId: string; action: OpenAction }]; 'copy-ref': [payload: { itemId: string; kind: CopyRefKind }]; 'delete-item': [itemId: string]; 'jump-to-item': [uid: string]; 'item-updated': [item: ItemDetailDTO]
+  toast: [message: string]; 'save-to-asset': [payload: { itemId: string; targetMountUid: string }]; 'plugin-section-open': [open: boolean]
 }>()
 const titleDraft = ref(''), noteDraft = ref(''), newTag = ref(''), addingTag = ref(false), titleEditing = ref(false), busy = ref(false)
 const showOcr = ref(false), showSummary = ref(true), activeMemberId = ref(''), saveTarget = ref(''), openSectionKey = ref('')
 const tagsExpanded = ref(false), hasOverflowTags = ref(false), collapsedTagsHeight = ref(0), tagListRef = ref<HTMLElement | null>(null)
-const noteHover = ref(false), noteFocused = ref(false), noteInputRef = ref<HTMLTextAreaElement | null>(null)
-let noteLeaveTimer = 0
-let tagResizeObserver: ResizeObserver | null = null
+const noteHover = ref(false), noteFocused = ref(false), noteInputRef = ref<HTMLTextAreaElement | null>(null); let noteLeaveTimer = 0; let tagResizeObserver: ResizeObserver | null = null
 const copyMenuOpen = ref(false), copyMenuRef = ref<HTMLElement | null>(null), copyMenuStyle = ref<Record<string, string>>({})
-const actionsRef = ref<HTMLElement | null>(null), bodyRef = ref<HTMLElement | null>(null)
-const copyBtnRef = ref<InstanceType<typeof CopyMorphButton> | null>(null)
-const titleInputRef = ref<HTMLInputElement | null>(null), tagInputRef = ref<HTMLInputElement | null>(null)
-const rankedTags = computed(() => rankTagsForItem(props.item, props.allTags, props.tagCatalog))
-const formattedOcrText = computed(() => formatOCRParagraphs(props.item.ocrText))
-const hasNote = computed(() => noteDraft.value.trim().length > 0)
-const noteExpanded = computed(() => noteHover.value || noteFocused.value)
-const notePreviewText = computed(() => noteDraft.value.replace(/\s+/g, ' ').trim())
+const actionsRef = ref<HTMLElement | null>(null), bodyRef = ref<HTMLElement | null>(null); const copyBtnRef = ref<InstanceType<typeof CopyMorphButton> | null>(null)
+const titleInputRef = ref<HTMLInputElement | null>(null), tagInputRef = ref<HTMLInputElement | null>(null); const rankedTags = computed(() => rankTagsForItem(props.item, props.allTags, props.tagCatalog))
+const formattedOcrText = computed(() => formatOCRParagraphs(props.item.ocrText)); const hasNote = computed(() => noteDraft.value.trim().length > 0)
+const noteExpanded = computed(() => noteHover.value || noteFocused.value); const notePreviewText = computed(() => noteDraft.value.replace(/\s+/g, ' ').trim())
 watch(() => Boolean(openSectionKey.value), (open) => emit('plugin-section-open', open), { immediate: true })
 watch(() => props.item, (item, prev) => { titleDraft.value = item.title; noteDraft.value = item.note; if (!prev || prev.id !== item.id) { activeMemberId.value = item.id; titleEditing.value = false; addingTag.value = false; newTag.value = ''; showOcr.value = false; showSummary.value = true; copyMenuOpen.value = false; tagsExpanded.value = false; noteHover.value = false; noteFocused.value = false } }, { immediate: true })
 function measureTagOverflow() {
@@ -60,61 +47,34 @@ function measureTagOverflow() {
   if (!el) { hasOverflowTags.value = false; collapsedTagsHeight.value = 0; return }
   const chips = [...el.querySelectorAll<HTMLElement>('.tag-chip')]
   if (chips.length <= 2) { hasOverflowTags.value = false; collapsedTagsHeight.value = 0; return }
-  const firstTop = chips[0].offsetTop
-  const rowTops: number[] = []
-  let row2Bottom = 0
+  const firstTop = chips[0].offsetTop; const rowTops: number[] = []; let row2Bottom = 0
   for (const chip of chips) {
     const top = chip.offsetTop - firstTop
     if (!rowTops.length || Math.abs(top - rowTops[rowTops.length - 1]) > 4) rowTops.push(top)
     if (rowTops.length <= 2) row2Bottom = Math.max(row2Bottom, top + chip.offsetHeight)
   }
-  hasOverflowTags.value = rowTops.length > 2
-  collapsedTagsHeight.value = rowTops.length > 2 ? Math.ceil(row2Bottom) : 0
+  hasOverflowTags.value = rowTops.length > 2; collapsedTagsHeight.value = rowTops.length > 2 ? Math.ceil(row2Bottom) : 0
 }
 watch(tagListRef, (el) => {
   tagResizeObserver?.disconnect(); tagResizeObserver = null
-  if (el && typeof ResizeObserver !== 'undefined') {
-    tagResizeObserver = new ResizeObserver(() => measureTagOverflow())
-    tagResizeObserver.observe(el)
-  }
+  if (el && typeof ResizeObserver !== 'undefined') { tagResizeObserver = new ResizeObserver(() => measureTagOverflow()); tagResizeObserver.observe(el) }
   void nextTick(measureTagOverflow)
 })
 watch([rankedTags, () => props.item.id, () => props.isReadOnly], () => { void nextTick(measureTagOverflow) }, { immediate: true })
 function onNoteMouseEnter() { window.clearTimeout(noteLeaveTimer); noteHover.value = true }
 function onNoteMouseLeave() { window.clearTimeout(noteLeaveTimer); noteLeaveTimer = window.setTimeout(() => { noteHover.value = false }, 90) }
-async function focusNoteInput() {
-  noteFocused.value = true
-  await nextTick()
-  noteInputRef.value?.focus()
-}
-function onNoteBlur() {
-  noteFocused.value = false
-  commitNote()
-}
-function finishNoteEdit() {
-  commitNote()
-  noteInputRef.value?.blur()
-  noteFocused.value = false
-  noteHover.value = false
-}
+async function focusNoteInput() { noteFocused.value = true; await nextTick(); noteInputRef.value?.focus() }
+function onNoteBlur() { noteFocused.value = false; commitNote() }
+function finishNoteEdit() { commitNote(); noteInputRef.value?.blur(); noteFocused.value = false; noteHover.value = false }
 function positionCopyMenu() {
   const btn = (copyBtnRef.value?.$el as HTMLElement | undefined) ?? actionsRef.value?.querySelector<HTMLElement>('.head-menu-wrap button')
   if (!btn || typeof window === 'undefined') return
-  const r = btn.getBoundingClientRect()
-  const menuEl = copyMenuRef.value
-  const mw = menuEl?.offsetWidth || 104, mh = menuEl?.offsetHeight || 72, pad = 8, gap = 6
+  const r = btn.getBoundingClientRect(); const menuEl = copyMenuRef.value; const mw = menuEl?.offsetWidth || 104, mh = menuEl?.offsetHeight || 72, pad = 8, gap = 6
   // 默认向右弹出（左沿对齐触发按钮）；仅当越过视口右/底边时才向内钳位。
-  const left = Math.round(Math.max(pad, Math.min(Math.max(pad, window.innerWidth - mw - pad), r.left)))
-  const top = r.bottom + gap + mh <= window.innerHeight - pad ? Math.round(r.bottom + gap) : Math.round(Math.max(pad, r.top - gap - mh))
+  const left = Math.round(Math.max(pad, Math.min(Math.max(pad, window.innerWidth - mw - pad), r.left))); const top = r.bottom + gap + mh <= window.innerHeight - pad ? Math.round(r.bottom + gap) : Math.round(Math.max(pad, r.top - gap - mh))
   copyMenuStyle.value = { left: `${left}px`, top: `${top}px` }
 }
-async function toggleCopyMenu() {
-  if (copyMenuOpen.value) { copyMenuOpen.value = false; return }
-  positionCopyMenu()
-  copyMenuOpen.value = true
-  await nextTick()
-  positionCopyMenu()
-}
+async function toggleCopyMenu() { if (copyMenuOpen.value) { copyMenuOpen.value = false; return }; positionCopyMenu(); copyMenuOpen.value = true; await nextTick(); positionCopyMenu() }
 async function selectCopyAction(kind: CopyRefKind) { copyMenuOpen.value = false; if (await copyRefValue(kind)) copyBtnRef.value?.showCopied() }
 function onDocumentPointerDown(e: PointerEvent) {
   if (!copyMenuOpen.value) return
@@ -126,11 +86,9 @@ function onDocumentKeyDown(e: KeyboardEvent) { if (copyMenuOpen.value && e.key =
 function onViewportChange() { if (copyMenuOpen.value) copyMenuOpen.value = false }
 onMounted(() => { document.addEventListener('pointerdown', onDocumentPointerDown); document.addEventListener('keydown', onDocumentKeyDown); window.addEventListener('resize', onViewportChange); bodyRef.value?.addEventListener('scroll', onViewportChange, { passive: true }) })
 onBeforeUnmount(() => { window.clearTimeout(noteLeaveTimer); tagResizeObserver?.disconnect(); document.removeEventListener('pointerdown', onDocumentPointerDown); document.removeEventListener('keydown', onDocumentKeyDown); window.removeEventListener('resize', onViewportChange); bodyRef.value?.removeEventListener('scroll', onViewportChange) })
-const screenshot = computed(() => isScreenshotItem(props.item, props.mounts))
-const writableMounts = computed(() => writableAssetMounts(props.mounts))
+const screenshot = computed(() => isScreenshotItem(props.item, props.mounts)); const writableMounts = computed(() => writableAssetMounts(props.mounts))
 // 按需展示：当前条目不支持的功能入口直接不渲染，不摆放灰置不可点的按钮
-const canRevealInFinder = computed(() => Boolean(props.item.localFilePath) && !props.item.missing)
-const canCopyPath = computed(() => Boolean(props.item.localFilePath || props.item.sourceUrl))
+const canRevealInFinder = computed(() => Boolean(props.item.localFilePath) && !props.item.missing); const canCopyPath = computed(() => Boolean(props.item.localFilePath || props.item.sourceUrl))
 const canSaveToAsset = computed(() => props.item.space === 'collection' && !props.libraryReadOnly && writableMounts.value.length > 0)
 const activeMember = computed<ItemSummaryDTO>(() => props.item.members.find((m) => m.id === activeMemberId.value) ?? props.item)
 const activeMemberIndex = computed(() => Math.max(0, props.item.members.findIndex((m) => m.id === activeMember.value.id)))
@@ -139,49 +97,31 @@ const previewTextExcerpt = computed(() => {
   return (m.kind === 'text' || m.kind === 'code' || m.kind === 'note') && text ? text.trim() : ''
 })
 const previewUrl = computed(() => previewTextExcerpt.value || isFontExt(activeMember.value.ext) || isEpubExt(activeMember.value.ext) ? '' : previewImageUrl(activeMember.value))
-const zoom = ref(1), dx = ref(0), dy = ref(0), swatch = ref('')
-const family = computed(() => previewFamily(activeMember.value.ext))
-const isDocNative = computed(() => isNativeDocPreview(activeMember.value.ext))
-const docPreviewFailed = ref(false)
+const zoom = ref(1), dx = ref(0), dy = ref(0), swatch = ref(''); const family = computed(() => previewFamily(activeMember.value.ext))
+const isDocNative = computed(() => isNativeDocPreview(activeMember.value.ext)); const docPreviewFailed = ref(false)
 const docPreviewSrc = computed(() => {
   if (!isDocNative.value || activeMember.value.missing) return ''
   if (!docPreviewFailed.value && activeMember.value.mediaUrl) return `${activeMember.value.mediaUrl}&preview=doc`
   return activeMember.value.thumbUrl || ''
 })
-watch(() => activeMember.value.id, () => { docPreviewFailed.value = false })
-const modelStage = inject<{inspector:string; enlarged:string} | null>('modelStage',null)
-const modelURL = computed(() => family.value === 'model' && !activeMember.value.missing ? activeMember.value.mediaUrl : '')
-const inQuickView = computed(() => !!modelURL.value && modelURL.value === modelStage?.enlarged)
-watch(modelURL, url => { if (modelStage) modelStage.inspector = url },{immediate:true})
-onBeforeUnmount(() => { if (modelStage) modelStage.inspector = '' })
+watch(() => activeMember.value.id, () => { docPreviewFailed.value = false }); const modelStage = inject<{inspector:string; enlarged:string} | null>('modelStage',null)
+const modelURL = computed(() => family.value === 'model' && !activeMember.value.missing ? activeMember.value.mediaUrl : ''); const inQuickView = computed(() => !!modelURL.value && modelURL.value === modelStage?.enlarged)
+watch(modelURL, url => { if (modelStage) modelStage.inspector = url },{immediate:true}); onBeforeUnmount(() => { if (modelStage) modelStage.inspector = '' })
 const aspect = computed(() => activeMember.value.aspectRatio || (activeMember.value.pixelHeight ? activeMember.value.pixelWidth/activeMember.value.pixelHeight : 4/3))
 watch(activeMember, () => { zoom.value=1; dx.value=dy.value=0; swatch.value='' })
 // 视图区统一接收双击。图片和幻灯片保留各自的键盘及双击入口。
 function quickLookPreview(event: MouseEvent) {
   const hit = event.target
   if (!(hit instanceof Element)) return
-  if (props.displayed) {
-    if (hit.closest('.displayed-preview')) quickLookDisplay()
-    return
-  }
+  if (props.displayed) { if (hit.closest('.displayed-preview')) quickLookDisplay(); return }
   if (activeMember.value.missing) return
   if (hit.closest('.preview-box,.slide-open,.photo .surface,.member-strip,.member-switcher,.tools,.modes,a,input,select,button:not(.timeline)')) return
-  event.preventDefault()
-  event.stopPropagation()
-  hit.closest('.player,.photo')?.querySelector<HTMLMediaElement>('audio,video')?.pause()
-  emit('open-item', {itemId:activeMember.value.id, action:'quicklook'})
+  event.preventDefault(); event.stopPropagation(); hit.closest('.player,.photo')?.querySelector<HTMLMediaElement>('audio,video')?.pause(); emit('open-item', {itemId:activeMember.value.id, action:'quicklook'})
 }
-function magnify(event: WheelEvent) {
-  if (activeMember.value.kind !== 'image') return
-  event.preventDefault()
-  zoom.value = Math.max(1,Math.min(8,zoom.value*Math.exp(-event.deltaY*.01)))
-  if (zoom.value===1) dx.value=dy.value=0
-}
+function magnify(event: WheelEvent) { if (activeMember.value.kind !== 'image') return; event.preventDefault(); zoom.value = Math.max(1,Math.min(8,zoom.value*Math.exp(-event.deltaY*.01))); if (zoom.value===1) dx.value=dy.value=0 }
 function pan(event: PointerEvent) {
   if (zoom.value===1 || !(event.buttons & 1)) return
-  const el = event.currentTarget as HTMLElement
-  const limit = (n:number, size:number) => Math.sign(n)*Math.min(Math.abs(n),size*(zoom.value-1)/2)
-  dx.value=limit(dx.value+event.movementX,el.clientWidth)
+  const el = event.currentTarget as HTMLElement; const limit = (n:number, size:number) => Math.sign(n)*Math.min(Math.abs(n),size*(zoom.value-1)/2); dx.value=limit(dx.value+event.movementX,el.clientWidth)
   dy.value=limit(dy.value+event.movementY,el.clientHeight)
 }
 const palette = computed(() => [...new Set((activeMember.value.dominantColors?.length ? activeMember.value.dominantColors : props.item.dominantColors ?? []).filter((c) => /^#[0-9a-f]{6}$/i.test(c)))].slice(0, 5))
@@ -189,16 +129,10 @@ const selectMember = (offset: number) => { if (props.item.members.length >= 2) a
 const HeldInspectorImage = defineComponent({
   name: 'HeldInspectorImage', props: { member: { type: Object as () => ItemSummaryDTO, required: true } },
   setup(ip) {
-    const broken = ref(false)
-    const blurDataUrl = computed(() => {
-      const hash = ip.member.blurhash?.trim()
-      if (!hash || !isValidBlurHash(hash)) return ''
-      try { return blurHashToDataUrl(hash) } catch { return '' }
-    })
+    const broken = ref(false); const blurDataUrl = computed(() => { const hash = ip.member.blurhash?.trim(); if (!hash || !isValidBlurHash(hash)) return ''; try { return blurHashToDataUrl(hash) } catch { return '' } })
     watch(() => ip.member.id, () => { broken.value = false })
     return () => {
-      const ph = blurDataUrl.value
-      const src = ip.member.kind === 'image' && !broken.value ? ip.member.mediaUrl || ip.member.thumbUrl : previewImageUrl(ip.member)
+      const ph = blurDataUrl.value; const src = ip.member.kind === 'image' && !broken.value ? ip.member.mediaUrl || ip.member.thumbUrl : previewImageUrl(ip.member)
       return h('div', { class: 'preview-image-stack', style: { transform: 'translate('+dx.value+'px,'+dy.value+'px) scale('+zoom.value+')' } }, [
         ...(ph ? [h('img', { class: 'preview-blurhash', src: ph, alt: '', 'aria-hidden': 'true', draggable: false })] : []),
         ...(!src || (broken.value && !ip.member.thumbUrl) ? [] : [h('img', { class: 'preview-image', src, alt: ip.member.title, decoding: 'async', draggable: false, width: ip.member.pixelWidth || undefined, height: ip.member.pixelHeight || undefined, onError: () => { broken.value = true } })]),
@@ -206,63 +140,29 @@ const HeldInspectorImage = defineComponent({
     }
   },
 })
-async function beginInlineTitleEdit() {
-  if (props.isReadOnly) return
-  titleDraft.value = props.item.title
-  titleEditing.value = true
-  await nextTick()
-  titleInputRef.value?.focus()
-  titleInputRef.value?.select()
-}
-function cancelInlineTitleEdit() {
-  titleDraft.value = props.item.title
-  titleEditing.value = false
-}
+async function beginInlineTitleEdit() { if (props.isReadOnly) return; titleDraft.value = props.item.title; titleEditing.value = true; await nextTick(); titleInputRef.value?.focus(); titleInputRef.value?.select() }
+function cancelInlineTitleEdit() { titleDraft.value = props.item.title; titleEditing.value = false }
 async function submitInlineTitle() {
   if (props.isReadOnly || busy.value) return
   const next = titleDraft.value.trim()
   if (!next || next === props.item.title.trim()) { cancelInlineTitleEdit(); return }
   if (props.item.relativePath && props.item.space !== 'collection') {
     await runBusy(async () => {
-      emit('item-updated', await assetryClient.renameItem({ itemId: props.item.id, newName: next }))
-      titleEditing.value = false
-      emit('toast', '文件已重命名')
+      emit('item-updated', await assetryClient.renameItem({ itemId: props.item.id, newName: next })); titleEditing.value = false; emit('toast', '文件已重命名')
     }, '重命名失败')
-  } else {
-    emit('update-meta', { itemId: props.item.id, title: next })
-    titleEditing.value = false
-  }
+  } else { emit('update-meta', { itemId: props.item.id, title: next }); titleEditing.value = false }
 }
 const commitNote = () => { if (!props.isReadOnly && noteDraft.value !== props.item.note) emit('update-meta', { itemId: props.item.id, note: noteDraft.value }) }
-async function beginAddTag() {
-  if (props.isReadOnly) return
-  newTag.value = ''
-  addingTag.value = true
-  await nextTick()
-  tagInputRef.value?.focus()
-}
-function cancelAddTag() {
-  newTag.value = ''
-  addingTag.value = false
-}
-function onTagInputBlur() {
-  if (!newTag.value.trim()) addingTag.value = false
-}
-function toggleTag(tag: string, selected: boolean) {
-  if (props.isReadOnly) return
-  if (selected) emit('remove-tag', { itemId: props.item.id, tag })
-  else emit('add-tag', { itemId: props.item.id, tag })
-}
-function onTagInputKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') { e.preventDefault(); cancelAddTag(); return }
-  if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229)) e.preventDefault()
-}
+async function beginAddTag() { if (props.isReadOnly) return; newTag.value = ''; addingTag.value = true; await nextTick(); tagInputRef.value?.focus() }
+function cancelAddTag() { newTag.value = ''; addingTag.value = false }
+function onTagInputBlur() { if (!newTag.value.trim()) addingTag.value = false }
+function toggleTag(tag: string, selected: boolean) { if (props.isReadOnly) return; if (selected) emit('remove-tag', { itemId: props.item.id, tag }); else emit('add-tag', { itemId: props.item.id, tag }) }
+function onTagInputKeydown(e: KeyboardEvent) { if (e.key === 'Escape') { e.preventDefault(); cancelAddTag(); return }; if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229)) e.preventDefault() }
 function submitTag() {
   if (props.isReadOnly) return
   const tags = parseTagInput(newTag.value)
   for (const tag of tags) emit('add-tag', { itemId: props.item.id, tag })
-  newTag.value = ''
-  addingTag.value = false
+  newTag.value = ''; addingTag.value = false
 }
 async function runBusy(fn: () => Promise<void>, fallback: string) {
   if (busy.value || props.isReadOnly) return
@@ -280,8 +180,7 @@ async function copyRefValue(kind: CopyRefKind): Promise<boolean> {
 }
 const relationKindLabel = (k: string) => ({ derived_from: '衍生笔记', saved_from: '转存资产', promoted_from: '提炼资产' } as Record<string, string>)[k] ?? '关联'
 const { snapshot, error: displayError, retry } = useSnapshot(() => props.item.id, () => props.displayed ? 0 : undefined, () => props.refreshKey)
-const { onDragPointerDown } = useItemDragOut({ displayed: () => !!props.displayed, onError: message => emit('toast', message) })
-const quickLookDisplay = () => emit('open-item', { itemId: props.item.id, action: 'quicklook' })
+const { onDragPointerDown } = useItemDragOut({ displayed: () => !!props.displayed, onError: message => emit('toast', message) }); const quickLookDisplay = () => emit('open-item', { itemId: props.item.id, action: 'quicklook' })
 const editOriginal = () => runBusy(async () => {
   const id = props.item.id, file = await assetryClient.readTextFile(id)
   if (props.item.id === id) emit('edit', file)
@@ -296,12 +195,9 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
       <section class="preview-section" :class="{ 'has-multiple': !displayed && item.members.length > 1 }" :aria-label="displayed ? '展示版' : '条目预览'" @dblclick.capture="quickLookPreview">
         <template v-if="displayed">
           <div v-if="displayError" role="alert">{{ displayError }} <button class="btn btn-subtle" @click="retry">重试</button></div>
-          <button v-else-if="snapshot" type="button" class="preview-box displayed-preview" aria-label="双击快速查看展示版"
-            @pointerdown="onPreviewPointerDown" @dragstart.prevent
-            @keydown.enter.stop.prevent="!$event.repeat && quickLookDisplay()" @keydown.space.stop.prevent="!$event.repeat && quickLookDisplay()">
+          <button v-else-if="snapshot" type="button" class="preview-box displayed-preview" aria-label="双击快速查看展示版" @pointerdown="onPreviewPointerDown" @dragstart.prevent @keydown.enter.stop.prevent="!$event.repeat && quickLookDisplay()" @keydown.space.stop.prevent="!$event.repeat && quickLookDisplay()">
             <img v-if="snapshot.version.mediaUrl" :key="snapshot.version.snapshotSha" :src="snapshot.version.mediaUrl" draggable="false" alt="展示版" @error="displayError = '无法预览这份图像快照'" />
-            <span v-else-if="snapshot.version.contentKind === 'text'" class="displayed-text scroller">{{ snapshot.text }}</span>
-            <span v-else>{{ item.title }}</span>
+            <span v-else-if="snapshot.version.contentKind === 'text'" class="displayed-text scroller">{{ snapshot.text }}</span><span v-else>{{ item.title }}</span>
           </button>
           <div class="field-label-row">
             <small v-if="snapshot">展示版 V{{ snapshot.version.versionNum }} · {{ formatBytes(snapshot.version.byteSize) }}</small>
@@ -314,10 +210,7 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
           <button v-else-if="isDocNative && docPreviewSrc" type="button" class="preview-box preview-doc-native" aria-label="双击快速预览文档原页面" @pointerdown="onPreviewPointerDown" @dragstart.prevent @dblclick="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })" @keydown.enter.prevent="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })" @keydown.space.prevent="emit('open-item', { itemId: activeMember.id, action: 'quicklook' })"><img :src="docPreviewSrc" :alt="activeMember.title" class="preview-doc-img" draggable="false" decoding="async" @error="docPreviewFailed = true" /></button>
           <template v-else-if="activeMember.mediaUrl && family">
             <template v-if="family==='model'">
-              <div v-if="inQuickView" class="model-space" />
-              <Teleport to="#asset-quick-view" :disabled="!inQuickView">
-                <ModelPreview :key="activeMember.mediaUrl" :item="activeMember" />
-              </Teleport>
+              <div v-if="inQuickView" class="model-space" /><Teleport to="#asset-quick-view" :disabled="!inQuickView"><ModelPreview :key="activeMember.mediaUrl" :item="activeMember" /></Teleport>
             </template>
             <DocumentPreview v-else :key="activeMember.mediaUrl" :item="activeMember" @enlarge="emit('open-item',{itemId:activeMember.id,action:'quicklook'})" />
           </template>
@@ -378,15 +271,12 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
           <span v-for="tag in item.tags" :key="tag" class="tag-chip is-selected">#{{ tag }}</span>
         </div>
         <button v-if="hasOverflowTags" type="button" class="tag-fold-btn" :class="{ 'is-expanded': tagsExpanded }" :aria-expanded="tagsExpanded" :aria-label="tagsExpanded ? '收起标签' : '展开全部标签'" :data-tooltip="tagsExpanded ? '收起标签' : '展开全部标签'" @click="tagsExpanded = !tagsExpanded"><IconSvg name="chevrons-triple-down" :size="14" /></button>
-        <div v-if="!isReadOnly && relatedTag && !item.tags.includes(relatedTag)" class="tag-list">
-          <button type="button" class="text-button" @click="emit('reject-tag', item.id)">{{ relatedTag }} 不相关</button>
-        </div>
+        <div v-if="!isReadOnly && relatedTag && !item.tags.includes(relatedTag)" class="tag-list"><button type="button" class="text-button" @click="emit('reject-tag', item.id)">{{ relatedTag }} 不相关</button></div>
       </section>
       <section v-if="item.mountName" class="inspector-section folder-field">
         <label>文件夹
           <select v-if="!isReadOnly && item.space !== 'collection' && writableMounts.some(m=>m.uid!==item.mountUid)" :value="item.mountUid" @change="emit('move',($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value=item.mountUid">
-            <option :value="item.mountUid">{{ item.mountName }}</option>
-            <option v-for="m in writableMounts.filter(m=>m.uid!==item.mountUid)" :key="m.uid" :value="m.uid">{{ m.name }}</option>
+            <option :value="item.mountUid">{{ item.mountName }}</option><option v-for="m in writableMounts.filter(m=>m.uid!==item.mountUid)" :key="m.uid" :value="m.uid">{{ m.name }}</option>
           </select>
           <span v-else>{{ item.mountName }}</span>
         </label>
@@ -526,7 +416,6 @@ html[data-motion-paused='true'] .palette-swatch, html[data-motion-paused='true']
 .folder-field select { min-width: 0; flex: 1; }
 </style>
 <style>
-/* 详情栏弹出菜单：Teleport 置顶浮层、紧凑贴合内容（无宽空隙）、默认向右弹出。 */
 .head-popover { position: fixed; z-index: 220; width: max-content; min-width: 0; padding: 4px; border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-subtle); box-shadow: var(--ds-shadow-menu); display: flex; flex-direction: column; gap: 2px; --app-region: no-drag; -webkit-app-region: no-drag; }
 .head-popover button { width: 100%; height: 30px; padding: 0 10px 0 8px; border-radius: var(--ds-radius-md); display: flex; align-items: center; justify-content: flex-start; gap: 6px; font-size: var(--ds-text-small); color: var(--ds-foreground-primary); white-space: nowrap; text-align: left; transition: background-color var(--ds-duration-fast); }
 .head-popover button:hover:not(:disabled), .head-popover button:focus-visible { background: var(--ds-surface-secondary); }

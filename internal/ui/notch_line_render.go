@@ -62,7 +62,6 @@ func drawTendederoKnot(p *ui.Painter, r ui.Rect) {
 }
 
 var (
-	// 与 Tendedero LineView.swift 保持一致：.spring(response: 0.55, dampingFraction: 0.78)
 	tendederoGapSpring = ui.SpringOptions{Duration: 550 * time.Millisecond, Bounce: 0.22}
 	pinBodySilver      = []ui.GradientStop{{ui.RGBA(178, 178, 180, 1), 0}, {ui.RGBA(238, 238, 240, 1), 0.35}, {ui.RGBA(210, 210, 212, 1), 0.65}, {ui.RGBA(158, 158, 162, 1), 1}}
 	pinRimSilver       = []ui.GradientStop{{ui.RGBA(255, 255, 255, 0.85), 0}, {ui.RGBA(255, 255, 255, 0.12), 0.25}, {ui.RGBA(0, 0, 0, 0.18), 1}}
@@ -1010,17 +1009,13 @@ func (a *AppController) startVueItemDrag(itemIDs []string, cardW, cardH float32)
 		if !ok {
 			continue
 		}
-		if item.LocalFilePath == "" {
-			item.LocalFilePath = a.store.ItemAbsPath(item)
-		}
+		when(item.LocalFilePath == "", func() { item.LocalFilePath = a.store.ItemAbsPath(item) })
 		fp, pp := a.prepareLineDragFile(item)
 		if fp == "" {
 			continue
 		}
 		filePaths = append(filePaths, fp)
-		if previewPath == "" && pp != "" {
-			previewPath = pp
-		}
+		when(previewPath == "" && pp != "", func() { previewPath = pp })
 	}
 	return a.startVueFileDrag(filePaths, previewPath, cardW, cardH)
 }
@@ -1187,8 +1182,7 @@ type LineLayoutInput struct {
 	Pins, Recent     []LineItemInput
 	ClearedAtNano    int64
 	Dismissed        map[string]bool
-	// FlowSides 记录流动截图已锁定的侧别（"left" / "right"），删除单张后其余保持原侧顺位补齐。
-	FlowSides map[string]string
+	FlowSides        map[string]string
 }
 type TilePlacement struct {
 	Key, EntryKey, UID                    string
@@ -1206,8 +1200,7 @@ type LineLayoutResult struct {
 	CenterWidth, SideWidth, KnotX, KnotY, WindowWidth, WindowHeight, WindowX, MaxLineWidth, OverflowScrollMax float32
 	LeftOverflow, RightOverflow                                                                               int
 	HasKnot                                                                                                   bool
-	// AssignedFlowSides 返回本次已放置流动截图对应的侧别，供调用方留存以稳定后续删除排位。
-	AssignedFlowSides map[string]string
+	AssignedFlowSides                                                                                         map[string]string
 }
 type measuredSideItem struct {
 	key, uid                     string
@@ -1427,7 +1420,6 @@ func balanceFlowItems(flowItems, leftPins []measuredSideItem, leftPinOverflow in
 	if placed == len(flowItems) {
 		return leftFlow, rightFlow, 0, assigned
 	}
-	// 超出双侧容量时为右侧 +N 胶囊预留宽度后重排，确保可见卡片严格为最新且无断代。
 	rightCapBudget := max(float32(0), sideW-LineGap-LineOverflowTileW)
 	leftFlow, rightFlow, placed, assigned = distributeFlow(flowItems, leftBaseW, leftBaseHas, leftBudget, rightCapBudget, flowSides)
 	return leftFlow, rightFlow, len(flowItems) - placed, assigned
@@ -1845,10 +1837,7 @@ func (a *AppController) collectLinePreviewUIDs() []string {
 		if a.x < b.x {
 			return -1
 		}
-		if a.x > b.x {
-			return 1
-		}
-		return 0
+		return pick(a.x > b.x, 1, 0)
 	})
 	out := make([]string, len(items))
 	for i, it := range items {

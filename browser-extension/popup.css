@@ -1,19 +1,7 @@
-/* 扩展离线运行，沿用桌面端 Pond 的语义色与字号。 */
 @font-face{font-family:Inter;src:url(inter-variable.woff2) format("woff2");font-weight:100 900;font-display:swap}
-:root{
-  color-scheme:light dark;
-  --text:#181818;
-  --text-muted:#6A6A6A;
-  --bg:light-dark(#fff,#090a0d);
-  --surface:light-dark(#f5f5f7,#1b1e26);
-  --border:light-dark(#18181820,#ffffff23);
-  --accent:light-dark(#0067b8,#008af4);
-  --danger:light-dark(#cd0021,#fc3f43);
-  --green:light-dark(#146c35,#4ade80);
-  --gold:light-dark(#8a5600,#fcd34d)
-}
+:root{ color-scheme:light dark; --text:#181818; --text-muted:#6A6A6A; --bg:light-dark(#fff,#090a0d); --surface:light-dark(#f5f5f7,#1b1e26); --border:light-dark(#18181820,#ffffff23); --accent:light-dark(#0067b8,#008af4); --danger:light-dark(#cd0021,#fc3f43); --green:light-dark(#146c35,#4ade80); --gold:light-dark(#8a5600,#fcd34d) }
 @media(prefers-color-scheme:dark){
-  :root{--text:#f2f3f5;--text-muted:#8e929b}
+:root{--text:#f2f3f5;--text-muted:#8e929b}
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}

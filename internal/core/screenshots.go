@@ -6,33 +6,21 @@ import (
 	"assetry/internal/core/schema"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/plugins/sqlite"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
-// ScreenshotCleanupCutoffs 是「清理过期截屏」允许的预设阈值（几个月前），
-// 判定一律按截屏条目的 created_at（本机日历月），不看文件 mtime。
 var ScreenshotCleanupCutoffs = []int{3, 6, 12}
 
-// metaKeyScreenshotsAutoTagCleaned 标记一次性清理截屏挂载内历史自动「截图」标签已完成。
 const metaKeyScreenshotsAutoTagCleaned = "screenshots_auto_tag_cleaned_v1"
 
-func validScreenshotCutoff(months int) bool {
-	for _, m := range ScreenshotCleanupCutoffs {
-		if m == months {
-			return true
-		}
-	}
-	return false
-}
+func validScreenshotCutoff(months int) bool { return slices.Contains(ScreenshotCleanupCutoffs, months) }
 
-// ScreenshotCleanupPlan 描述某个阈值下将被清理的过期截屏，以及被安全跳过（已标记/被引用）的项数。
 type ScreenshotCleanupPlan struct {
 	MonthsAgo int
 	Cutoff    time.Time
@@ -41,10 +29,8 @@ type ScreenshotCleanupPlan struct {
 	SizeBytes int64
 }
 
-// Count 返回本次待清理的截屏张数。
 func (p ScreenshotCleanupPlan) Count() int { return len(p.Items) }
 
-// ScreenshotCleanupResult 是真正执行清理后的结果，用于前端提示与 Cmd+Z 撤回。
 type ScreenshotCleanupResult struct {
 	Deleted   int
 	Skipped   int
@@ -53,8 +39,6 @@ type ScreenshotCleanupResult struct {
 	Message   string
 }
 
-// PreviewExpiredScreenshots 按 created_at 精确区分 3/6/12 个月前的截屏，
-// 并默认跳过打过标签、写了非空备注、在资产树精选在用、或存在 item_relations 血缘引用的截屏。
 func (s *LibraryStore) PreviewExpiredScreenshots(months int) (plan ScreenshotCleanupPlan, err error) {
 	defer catchErr(&err)
 	guardf(!validScreenshotCutoff(months), "不支持的清理阈值: %d（只允许 3 / 6 / 12 个月前）", months)
@@ -62,18 +46,14 @@ func (s *LibraryStore) PreviewExpiredScreenshots(months int) (plan ScreenshotCle
 	cutoff := s.nowFn().AddDate(0, -months, 0)
 	return s.PreviewExpiredScreenshotsBefore(cutoff, months)
 }
-
-// PreviewExpiredScreenshotsBefore 按任意 cutoff 时间点预览过期截屏，跳过已标记或被引用的截屏。
 func (s *LibraryStore) PreviewExpiredScreenshotsBefore(cutoff time.Time, monthsHint int) (plan ScreenshotCleanupPlan, err error) {
 	defer catchErr(&err)
 	guardf(s.db == nil, "数据库未打开，无法统计过期截屏")
 	mount, ok := s.ScreenshotsMount()
 	guardf(!ok || mount.State == model.MountStateRemoved, "找不到截屏目录，无法统计过期截屏")
 	plan = ScreenshotCleanupPlan{MonthsAgo: monthsHint, Cutoff: cutoff, Items: make([]model.AssetItem, 0, 16)}
-	treePlaced, err := s.activeTreePlacedUIDs()
-	check(err)
-	related, err := s.relationLinkedUIDs()
-	check(err)
+	treePlaced := must(s.activeTreePlacedUIDs())
+	related := must(s.relationLinkedUIDs())
 	for _, item := range s.baseItems {
 		if !s.IsScreenshotItem(item) || item.FileHealth.Missing {
 			continue
@@ -90,24 +70,18 @@ func (s *LibraryStore) PreviewExpiredScreenshotsBefore(cutoff time.Time, monthsH
 	}
 	return plan, nil
 }
-
-// CleanupExpiredScreenshots 按预览结果把过期截屏经既有废纸篓路径移入系统废纸篓，
-// 保留单步撤回（Cmd+Z 复用 DeleteItemGroups 的 undo 栈）。
 func (s *LibraryStore) CleanupExpiredScreenshots(months int) (result ScreenshotCleanupResult, err error) {
 	defer catchErr(&err)
 	guardf(!validScreenshotCutoff(months), "不支持的清理阈值: %d（只允许 3 / 6 / 12 个月前）", months)
 	return s.CleanupExpiredScreenshotsBefore(s.nowFn().AddDate(0, -months, 0), months)
 }
-
-// CleanupExpiredScreenshotsBefore 按任意 cutoff 时间点把过期截屏移入系统废纸篓，可 Cmd+Z 撤回。
 func (s *LibraryStore) CleanupExpiredScreenshotsBefore(cutoff time.Time, monthsHint int) (result ScreenshotCleanupResult, err error) {
 	defer catchErr(&err)
 	check(s.requireDBWritable("清理过期截屏"))
 	mount, ok := s.ScreenshotsMount()
 	guardf(!ok, "找不到截屏目录，无法清理过期截屏")
 	guardf(mount.State != model.MountStateOnline || !mount.Capability.CanTrash(), "截屏目录当前离线或只读保护，无法清理过期截屏")
-	plan, err := s.PreviewExpiredScreenshotsBefore(cutoff, monthsHint)
-	check(err)
+	plan := must(s.PreviewExpiredScreenshotsBefore(cutoff, monthsHint))
 	result.Skipped = plan.Skipped
 	if len(plan.Items) == 0 {
 		result.Message = pick(plan.Skipped > 0, fmt.Sprintf("没有需要清理的过期截屏（已跳过 %d 项已标记/被引用的截屏）", plan.Skipped), "没有需要清理的过期截屏")
@@ -119,7 +93,6 @@ func (s *LibraryStore) CleanupExpiredScreenshotsBefore(cutoff time.Time, monthsH
 	}
 	outcome := s.DeleteItemGroups(ids)
 	if outcome == DeleteNeedsInPlaceConfirm {
-		// 弹窗里的预览与确认已经是用户的确认动作，这里直接完成库内原文件入废纸篓。
 		outcome = s.ConfirmPendingInPlaceDelete()
 	}
 	if outcome != DeletePerformed {
@@ -129,45 +102,25 @@ func (s *LibraryStore) CleanupExpiredScreenshotsBefore(cutoff time.Time, monthsH
 	result.Message = fmt.Sprintf("已清理 %d 张过期截屏并移入系统废纸篓（可撤回）", result.Deleted)
 	return result, nil
 }
-
-// activeTreePlacedUIDs 返回资产树上仍在用（retired = 0）的条目 uid 集合。
+func (s *LibraryStore) queryUIDSet(label, sql string) (map[string]bool, error) {
+	rows, err := s.dbQuery(sql)
+	if err != nil {
+		return nil, fmt.Errorf("%s失败: %w", label, err)
+	}
+	out := make(map[string]bool, len(rows.Values))
+	for _, r := range rows.Values {
+		if uid := trim(asString(r[0])); uid != "" {
+			out[uid] = true
+		}
+	}
+	return out, nil
+}
 func (s *LibraryStore) activeTreePlacedUIDs() (map[string]bool, error) {
-	ctx, cancel := dbCtx()
-	defer cancel()
-	rows, err := s.db.Query(ctx, `SELECT item_uid FROM tree_placements WHERE retired = 0`)
-	if err != nil {
-		return nil, fmt.Errorf("读取资产树挂靠关系失败: %w", err)
-	}
-	out := make(map[string]bool, len(rows.Values))
-	for _, r := range rows.Values {
-		if uid := trim(asString(r[0])); uid != "" {
-			out[uid] = true
-		}
-	}
-	return out, nil
+	return s.queryUIDSet("读取资产树挂靠关系", "SELECT item_uid FROM tree_placements WHERE retired = 0")
 }
-
-// relationLinkedUIDs 返回任意方向存在 item_relations 血缘引用的 uid 集合。
 func (s *LibraryStore) relationLinkedUIDs() (map[string]bool, error) {
-	ctx, cancel := dbCtx()
-	defer cancel()
-	rows, err := s.db.Query(ctx, `SELECT from_uid FROM item_relations UNION SELECT to_uid FROM item_relations`)
-	if err != nil {
-		return nil, fmt.Errorf("读取血缘引用失败: %w", err)
-	}
-	out := make(map[string]bool, len(rows.Values))
-	for _, r := range rows.Values {
-		if uid := trim(asString(r[0])); uid != "" {
-			out[uid] = true
-		}
-	}
-	return out, nil
+	return s.queryUIDSet("读取血缘引用", "SELECT from_uid FROM item_relations UNION SELECT to_uid FROM item_relations")
 }
-
-// MoveScreenshotsToLibrary 把截屏正式移入「全部」（files/）：优先同卷 os.Rename 原子移动，
-// 同名走 CollisionName 加 (2) 后缀绝不覆盖；跨卷回退复制 + SHA-256 校验 + 删除原文件。
-// 同一 SQLite 事务只更新 mount_id / rel_path / storage / updated_at，保留 id、uid、标签、备注、
-// OCR、缩略图与 item_relations 血缘；移入后脱离截屏区、进入「全部」，过期清理不再命中。
 func (s *LibraryStore) MoveScreenshotsToLibrary(itemIDs []string) (moved int, err error) {
 	defer catchErr(&err)
 	guardf(s == nil || !s.hubMode || s.CurrentLocation == nil, "仅在统一数据目录模式下支持把截屏移入「全部」")
@@ -182,14 +135,10 @@ func (s *LibraryStore) MoveScreenshotsToLibrary(itemIDs []string) (moved int, er
 		return 0, nil
 	}
 	type movePlan struct {
-		index    int
-		item     model.AssetItem
-		srcAbs   string
-		dstAbs   string
-		dstRel   string
-		size     int64
-		sha256   string
-		fileName string
+		index                                    int
+		item                                     model.AssetItem
+		size                                     int64
+		srcAbs, dstAbs, dstRel, sha256, fileName string
 	}
 	plans, problems := make([]movePlan, 0, len(ids)), []string(nil)
 	for _, id := range ids {
@@ -226,7 +175,6 @@ func (s *LibraryStore) MoveScreenshotsToLibrary(itemIDs []string) (moved int, er
 	if len(plans) == 0 {
 		return 0, joinBatchProblems("把截屏移入「全部」未执行", problems)
 	}
-	// 逐个分配目标名并移动：每次先占位再轮到下一个，保证同名冲突走后缀而不是互相覆盖。
 	placed := make([]movePlan, 0, len(plans))
 	rollback := func(cause error) (int, error) {
 		errs := []error{cause}
@@ -288,8 +236,6 @@ func (s *LibraryStore) MoveScreenshotsToLibrary(itemIDs []string) (moved int, er
 	s.notifyMain(model.NoticeInfo, fmt.Sprintf("已把 %d 张截屏移入「全部」", len(placed)))
 	return len(placed), joinBatchProblems("把截屏移入「全部」部分完成", problems)
 }
-
-// moveFileNoReplace 同卷优先排他硬链接落位（绝不覆盖目标），跨卷退回复制 + 删除原文件（调用方负责哈希校验）。
 func moveFileNoReplace(src, dst string) error {
 	if err := libfs.PlaceFileNoReplace(src, dst); err == nil {
 		return nil
@@ -305,10 +251,6 @@ func moveFileNoReplace(src, dst string) error {
 	}
 	return nil
 }
-
-// cleanLegacyScreenshotAutoTagsOnce 一次性移除截屏挂载内条目上的历史自动「截图」标签，
-// 保留非截屏挂载上的手动标签与其它标签，并同步重建受影响条目的 FTS 索引。
-// 若无其他条目引用且不在 user_tags_v1 中，同时删除 tags 表中的孤立「截图」行。
 func (s *LibraryStore) cleanLegacyScreenshotAutoTagsOnce() (cleaned int, err error) {
 	defer catchErr(&err)
 	if s == nil || s.db == nil || s.IsLibraryReadOnly || s.IsLibraryDisconnected {

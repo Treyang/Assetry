@@ -245,7 +245,6 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		writeMediaNotFound(w)
 		return
 	}
-	// 按本次校验过的字节响应，不能以旧媒体缓存或再次打开路径代替校验。
 	if route == "snapshot" {
 		if s.store == nil {
 			writeMediaNotFound(w)
@@ -278,7 +277,6 @@ func (s *Service) serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := w.Header()
-	// 只给主窗读取原件字节的权限，网页及插件槽保持隔离。
 	if route == "item" {
 		h.Set("Access-Control-Allow-Origin", "assetry-app://app")
 		if r.URL.Query().Get("preview") == "blend" {

@@ -1,12 +1,10 @@
 import { defineComponent, h, type PropType, type VNodeChild } from 'vue'
 import type { MarkdownASTDTO, MarkdownNodeDTO } from '../types/ipc'
-
 const ALERT_LABELS: Record<string, string> = { note: '提示', tip: '小贴士', important: '重要', warning: '注意', caution: '警告' }
 const plainText = (n: MarkdownNodeDTO | undefined): string => !n ? '' : (n.text ?? '') + (n.children ?? []).map(plainText).join('')
 const hostnameOf = (url: string) => { try { return new URL(url).hostname } catch { return url.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '').split('/')[0] || url } }
 type Emit = (event: 'navigate-item' | 'open-external', payload: string) => void
 const renderChildren = (node: MarkdownNodeDTO, emit: Emit): VNodeChild[] => (node.children ?? []).map((c) => renderNode(c, emit))
-
 function renderLink(node: MarkdownNodeDTO, emit: Emit): VNodeChild {
   const ch = renderChildren(node, emit), dest = (node.dest ?? '').trim()
   if (node.targetItemId) { const id = node.targetItemId; return h('a', { href: '#', class: 'md-link', title: node.title || undefined, onClick: (e: MouseEvent) => { e.preventDefault(); emit('navigate-item', id) } }, ch) }

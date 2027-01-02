@@ -5,29 +5,22 @@ import (
 	"assetry/internal/core/schema"
 	"encoding/json"
 	"fmt"
+	"github.com/egoist/mygo/plugins/sqlite"
 	"slices"
 	"sort"
 	"strings"
-
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
-// UserTagsMetaKey 记录用户主动创建、允许为空的标签名列表（JSON 数组），
-// 与自动清理的孤立标签以及收藏专属标签严格隔离，不改动 SQLite V1–V7 迁移。
 const UserTagsMetaKey = "user_tags_v1"
 
-func normalizeTagName(raw string) string {
-	return trim(strings.TrimPrefix(trim(raw), "#"))
-}
-
-func (s *LibraryStore) loadUserTags() ([]string, error) {
+func normalizeTagName(raw string) string { return trim(strings.TrimPrefix(trim(raw), "#")) }
+func (s *LibraryStore) loadUserTags() (_ []string, err error) {
+	defer catchErr(&err)
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
 	rows, err := s.dbQuery(`SELECT value FROM meta WHERE key = ?`, UserTagsMetaKey)
-	if err != nil {
-		return nil, fmt.Errorf("读取自定义标签失败: %w", err)
-	}
+	checkf(err, "读取自定义标签失败")
 	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
 		return nil, nil
 	}
@@ -36,12 +29,9 @@ func (s *LibraryStore) loadUserTags() ([]string, error) {
 		return nil, nil
 	}
 	var list []string
-	if err := json.Unmarshal([]byte(raw), &list); err != nil {
-		return nil, fmt.Errorf("自定义标签列表 JSON 已损坏（meta[%s]）: %w", UserTagsMetaKey, err)
-	}
+	checkf(json.Unmarshal([]byte(raw), &list), "自定义标签列表 JSON 已损坏（meta[%s]）", UserTagsMetaKey)
 	return dedupTagList(list), nil
 }
-
 func dedupTagList(in []string) []string {
 	out := make([]string, 0, len(in))
 	seen := make(map[string]bool, len(in))
@@ -60,7 +50,6 @@ func dedupTagList(in []string) []string {
 	sort.Slice(out, func(i, j int) bool { return compareFoldASCII(out[i], out[j]) < 0 })
 	return out
 }
-
 func saveUserTagsStmt(tags []string) (sqlite.Statement, error) {
 	data, err := json.Marshal(dedupTagList(tags))
 	if err != nil {
@@ -68,8 +57,6 @@ func saveUserTagsStmt(tags []string) (sqlite.Statement, error) {
 	}
 	return stmt(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)`, UserTagsMetaKey, string(data)), nil
 }
-
-// UserTags 返回用户显式创建、可保留为空的标签列表。
 func (s *LibraryStore) UserTags() []string {
 	tags, err := s.loadUserTags()
 	if err != nil {
@@ -77,8 +64,6 @@ func (s *LibraryStore) UserTags() []string {
 	}
 	return tags
 }
-
-// CreateTag 创建空标签并持久化，允许 0 条目长期留在侧栏标签列表中。
 func (s *LibraryStore) CreateTag(rawName string) (created string, err error) {
 	defer catchErr(&err)
 	check(s.requireDBWritable("新建标签"))
@@ -86,33 +71,50 @@ func (s *LibraryStore) CreateTag(rawName string) (created string, err error) {
 	guardf(clean == "", "标签名称不能为空")
 	cat := must(s.TagCatalog())
 	guardf(!strings.EqualFold(clean, cat.Resolve(clean)), "这个名称已用作标签别名")
-	list, lerr := s.loadUserTags()
-	check(lerr)
+	list := must(s.loadUserTags())
 	for _, existing := range list {
 		if strings.EqualFold(existing, clean) {
 			return existing, nil
 		}
 	}
 	list = append(list, clean)
-	metaStmt, serr := saveUserTagsStmt(list)
-	check(serr)
+	metaStmt := must(saveUserTagsStmt(list))
 	stmts := []sqlite.Statement{
 		stmt(`INSERT OR IGNORE INTO tags(name) VALUES (?)`, clean),
 		metaStmt,
 	}
-	_, txErr := s.dbTx(stmts)
-	check(txErr)
+	_ = must(s.dbTx(stmts))
 	s.invalidateSearchCache()
 	return clean, nil
 }
 
-// 标签词表只保存使用者的选择，图片分类与检索候选永不写入词表。
 type TagCatalog struct {
-	Aliases  map[string][]string        `json:"aliases"`
-	Archived map[string]bool            `json:"archived"`
-	Rejected map[string]map[string]bool `json:"-"`
-	Undo     string                     `json:"undo,omitempty"`
+	Aliases    map[string][]string        `json:"aliases"`
+	Archived   map[string]bool            `json:"archived"`
+	Rejected   map[string]map[string]bool `json:"-"`
+	Undo       string                     `json:"undo,omitempty"`
+	aliasIndex map[string]string
 }
+
+func (c *TagCatalog) buildAliasIndex() {
+	if len(c.Aliases) == 0 {
+		c.aliasIndex = map[string]string{}
+		return
+	}
+	idx := make(map[string]string, len(c.Aliases)*3)
+	for key, aliases := range c.Aliases {
+		idx[strings.ToLower(key)] = key
+		for _, a := range aliases {
+			if low := strings.ToLower(a); low != "" {
+				if _, exists := idx[low]; !exists {
+					idx[low] = key
+				}
+			}
+		}
+	}
+	c.aliasIndex = idx
+}
+
 type tagState struct {
 	TagCatalog
 	Exclusions map[string]map[string]bool
@@ -142,11 +144,43 @@ func (s *LibraryStore) tagState() (state tagState, err error) {
 	state.Rejected = state.Exclusions
 	return state, nil
 }
+func (s *LibraryStore) invalidateTagCatalogCache() {
+	if s == nil {
+		return
+	}
+	s.tagCacheMu.Lock()
+	s.tagCatalogValid = false
+	s.tagCacheMu.Unlock()
+}
 func (s *LibraryStore) TagCatalog() (TagCatalog, error) {
+	if s == nil {
+		return TagCatalog{}, nil
+	}
+	rev := s.searchRevision
+	s.tagCacheMu.RLock()
+	if s.tagCatalogValid && s.tagCatalogRev == rev {
+		cat := s.tagCatalogCache
+		s.tagCacheMu.RUnlock()
+		return cat, nil
+	}
+	s.tagCacheMu.RUnlock()
 	c, err := s.tagState()
-	return c.TagCatalog, err
+	if err != nil {
+		return TagCatalog{}, err
+	}
+	c.TagCatalog.buildAliasIndex()
+	s.tagCacheMu.Lock()
+	s.tagCatalogCache, s.tagCatalogRev, s.tagCatalogValid = c.TagCatalog, rev, true
+	s.tagCacheMu.Unlock()
+	return c.TagCatalog, nil
 }
 func (c TagCatalog) Resolve(name string) string {
+	if c.aliasIndex != nil {
+		if key, ok := c.aliasIndex[strings.ToLower(name)]; ok {
+			return key
+		}
+		return name
+	}
 	for key, aliases := range c.Aliases {
 		if strings.EqualFold(key, name) || hasTagFold(aliases, name) {
 			return key
@@ -168,8 +202,6 @@ func (s *LibraryStore) RenameTag(oldRaw, newRaw string) (int, error) {
 	return s.editTag("rename", oldRaw, newRaw, false)
 }
 func (s *LibraryStore) DeleteTag(raw string) (int, error) { return s.editTag("delete", raw, "", false) }
-
-// EditTag 在一次事务中变更可见主库关联、全文索引和词表，撤回只追加仍存在的关联。
 func (s *LibraryStore) EditTag(action, raw, value string) (int, error) {
 	return s.editTag(action, raw, value, true)
 }
@@ -292,7 +324,6 @@ func (s *LibraryStore) editTag(action, raw, value string, libraryOnly bool) (aff
 			}
 			return item, true
 		}
-		// 撤回素材使用删除时快照。同步它的关联，但保留软删除状态并等恢复时再重建全文索引。
 		for _, entry := range s.deleteUndoStack {
 			for _, snap := range entry.items {
 				if snap == nil {
@@ -331,8 +362,7 @@ func (s *LibraryStore) editTag(action, raw, value string, libraryOnly bool) (aff
 	}
 	data := must(json.Marshal(state))
 	stmts = append(stmts, stmt("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)", tagStateKey, string(data)))
-	_, txErr := s.dbTx(stmts)
-	check(txErr)
+	_ = must(s.dbTx(stmts))
 	for snap, item := range pending {
 		snap.item = item
 	}

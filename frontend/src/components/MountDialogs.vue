@@ -3,51 +3,20 @@ import { ref, watch } from 'vue'
 import type { MountCapability, MountDTO, MountViewMode } from '../types/ipc'
 import { useNativeDialog } from '../utils/dialog'
 import IconSvg from './IconSvg.vue'
-
 const props = defineProps<{
-  renameMount: MountDTO | null
-  propsMount: MountDTO | null
-  dissolveMount: MountDTO | null
-  libraryReadOnly: boolean
+  renameMount: MountDTO | null; propsMount: MountDTO | null; dissolveMount: MountDTO | null; libraryReadOnly: boolean
 }>()
 const emit = defineEmits<{
-  'close-rename': []
-  'submit-rename': [payload: { mountUid: string; name: string }]
-  'close-props': []
-  'submit-props': [payload: { mountUid: string; name?: string; capability: MountCapability; template: MountViewMode }]
-  'close-dissolve': []
-  'confirm-dissolve': [payload: { mountUid: string; removeItems: boolean }]
+  'close-rename': []; 'submit-rename': [payload: { mountUid: string; name: string }]; 'close-props': []; 'submit-props': [payload: { mountUid: string; name?: string; capability: MountCapability; template: MountViewMode }]
+  'close-dissolve': []; 'confirm-dissolve': [payload: { mountUid: string; removeItems: boolean }]
 }>()
-
-const renameDlg = useNativeDialog(() => props.renameMount !== null)
-const propsDlg = useNativeDialog(() => props.propsMount !== null)
-const dissolveDlg = useNativeDialog(() => props.dissolveMount !== null)
-
-const renameDraft = ref('')
-const propName = ref('')
-const propCap = ref<MountCapability>('read_write')
-const propTemplate = ref<MountViewMode>('gallery')
-
-watch(() => props.renameMount, (m) => { if (m) renameDraft.value = m.name })
-watch(() => props.propsMount, (m) => {
-  if (!m) return
-  propName.value = m.name
-  propCap.value = m.capability
-  propTemplate.value = m.viewMode === 'docs' ? 'docs' : 'gallery'
-})
-
-function submitRename() {
-  if (!props.renameMount || !renameDraft.value.trim()) return
-  emit('submit-rename', { mountUid: props.renameMount.uid, name: renameDraft.value.trim() })
-}
+const renameDlg = useNativeDialog(() => props.renameMount !== null); const propsDlg = useNativeDialog(() => props.propsMount !== null); const dissolveDlg = useNativeDialog(() => props.dissolveMount !== null)
+const renameDraft = ref(''); const propName = ref(''); const propCap = ref<MountCapability>('read_write'); const propTemplate = ref<MountViewMode>('gallery'); watch(() => props.renameMount, (m) => { if (m) renameDraft.value = m.name })
+watch(() => props.propsMount, (m) => { if (!m) return; propName.value = m.name; propCap.value = m.capability; propTemplate.value = m.viewMode === 'docs' ? 'docs' : 'gallery' })
+function submitRename() { if (!props.renameMount || !renameDraft.value.trim()) return; emit('submit-rename', { mountUid: props.renameMount.uid, name: renameDraft.value.trim() }) }
 function submitProps() {
   if (!props.propsMount) return
-  emit('submit-props', {
-    mountUid: props.propsMount.uid,
-    name: props.propsMount.isSystem ? undefined : (propName.value.trim() || props.propsMount.name),
-    capability: propCap.value,
-    template: propTemplate.value,
-  })
+  emit('submit-props', { mountUid: props.propsMount.uid, name: props.propsMount.isSystem ? undefined : (propName.value.trim() || props.propsMount.name), capability: propCap.value, template: propTemplate.value, })
 }
 </script>
 <template>
@@ -58,12 +27,10 @@ function submitProps() {
       <footer class="dlg-foot"><button type="button" class="btn btn-subtle" @click="emit('close-rename')">取消</button><button type="submit" class="btn btn-primary" :disabled="libraryReadOnly || !renameDraft.trim()">保存</button></footer>
     </form>
   </dialog>
-
   <dialog :ref="propsDlg.dialogRef" class="assetry-dialog mount-dlg" aria-labelledby="props-mount-title" closedby="any" @close="emit('close-props')" @pointerdown="propsDlg.outsideDown" @pointerup="propsDlg.outsideUp">
     <header class="dlg-head"><h1 id="props-mount-title">文件夹属性</h1><button type="button" class="icon-btn" aria-label="关闭" data-tooltip="关闭" @click="emit('close-props')"><IconSvg name="close" /></button></header>
     <form class="dlg-body" @submit.prevent="submitProps">
-      <label v-if="propsMount && !propsMount.isSystem">显示名称<input v-model="propName" required /></label>
-      <div class="prop-path"><span class="prop-label">本地路径</span><code>{{ propsMount?.rootPath }}</code></div>
+      <label v-if="propsMount && !propsMount.isSystem">显示名称<input v-model="propName" required /></label><div class="prop-path"><span class="prop-label">本地路径</span><code>{{ propsMount?.rootPath }}</code></div>
       <fieldset><legend>目录权限</legend>
         <div class="opt-grid">
           <label :class="{ 'is-active': propCap === 'read_write' }"><input v-model="propCap" type="radio" value="read_write" class="sr-only" /><strong>可写</strong></label>
@@ -79,19 +46,16 @@ function submitProps() {
       <footer class="dlg-foot"><button type="button" class="btn btn-subtle" @click="emit('close-props')">取消</button><button type="submit" class="btn btn-primary" :disabled="libraryReadOnly">保存</button></footer>
     </form>
   </dialog>
-
   <dialog :ref="dissolveDlg.dialogRef" class="assetry-dialog mount-dlg" aria-labelledby="dissolve-mount-title" closedby="any" @close="emit('close-dissolve')" @pointerdown="dissolveDlg.outsideDown" @pointerup="dissolveDlg.outsideUp">
     <header class="dlg-head"><h1 id="dissolve-mount-title">解散分组「{{ dissolveMount?.name }}」</h1><button type="button" class="icon-btn" aria-label="关闭" data-tooltip="关闭" @click="emit('close-dissolve')"><IconSvg name="close" /></button></header>
     <div class="dlg-body">
       <p class="dissolve-desc">请选择解散后的内容处理方式（磁盘上的原始目录不会被删除）：</p>
       <div class="dissolve-choices">
         <button type="button" class="choice-card" :disabled="libraryReadOnly" @click="dissolveMount && emit('confirm-dissolve', { mountUid: dissolveMount.uid, removeItems: false })">
-          <strong>仅解散分组，保留内容在「全部」中</strong>
-          <span>将分组里的内容移入「全部」继续保存和检索</span>
+          <strong>仅解散分组，保留内容在「全部」中</strong><span>将分组里的内容移入「全部」继续保存和检索</span>
         </button>
         <button type="button" class="choice-card is-danger" :disabled="libraryReadOnly" @click="dissolveMount && emit('confirm-dissolve', { mountUid: dissolveMount.uid, removeItems: true })">
-          <strong>解散分组并移除里面的内容</strong>
-          <span>同时从资产库移除此分组及其中条目记录（原文件保留在磁盘）</span>
+          <strong>解散分组并移除里面的内容</strong><span>同时从资产库移除此分组及其中条目记录（原文件保留在磁盘）</span>
         </button>
       </div>
       <footer class="dlg-foot"><button type="button" class="btn btn-subtle" autofocus @click="emit('close-dissolve')">取消</button></footer>

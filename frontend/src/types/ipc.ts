@@ -17,7 +17,6 @@ export type MarkdownAlign = 'left' | 'center' | 'right' | 'none'
 export type EmbeddingSpace = 'auto' | 'text' | 'image'
 export type TileSize = 'S' | 'M' | 'L'
 export type TileSkin = 'minimal' | 'capsule' | 'clip-tag' | 'charcoal'
-
 export interface CountsDTO { all: number; assets: number; collections: number; untagged: number }
 export interface MountDTO { uid: string; name: string; rootPath: string; kind: string; capability: MountCapability; state: string; itemCount: number; viewMode: MountViewMode; isSystem: boolean; hidden?: boolean }
 export interface TagCountDTO { tag: string; count: number }
@@ -34,119 +33,21 @@ export interface ScreenshotCleanupPreviewDTO { monthsAgo: number; cutoff: string
 export interface ScreenshotCleanupResultDTO { deleted: number; skipped: number; sizeBytes: number; canUndo: boolean; message: string }
 export interface MoveScreenshotsResultDTO { moved: number; message: string }
 // 031 精确去重（M1）：涉及字段与 internal/facade/types.go 一致。
-export interface DuplicateItemDTO {
-  id: string
-  uid: string
-  title: string
-  ext: string
-  storage: string
-  mountUid: string
-  mountName: string
-  relPath: string
-  sizeBytes: number
-  createdAt: string
-  inPlace: boolean
-  protected: boolean
-  protectedReason?: string
-  treePinned: boolean
-  hasRelations: boolean
-  tagCount: number
-  hasNote: boolean
-  ocrReady: boolean
-  needsInPlaceConfirm: boolean
-  thumbUrl?: string
-  mediaUrl?: string
-}
-export interface DuplicateGroupDTO {
-  sha256: string
-  sizeBytes: number
-  items: DuplicateItemDTO[]
-  recommendedKeepUid: string
-  keepLockedUid?: string
-  protectedOnly: boolean
-  safeToBulkMerge: boolean
-  removableCount: number
-  removableBytes: number
-}
-export interface DuplicateScanDTO {
-  groups: DuplicateGroupDTO[]
-  groupCount: number
-  removableCount: number
-  removableBytes: number
-  safeGroupCount: number
-  scanned: number
-  hashed: number
-  skipped: number
-  canScan: boolean
-}
+export interface DuplicateItemDTO { id: string; uid: string; title: string; ext: string; storage: string; mountUid: string; mountName: string; relPath: string; sizeBytes: number; createdAt: string; inPlace: boolean; protected: boolean; protectedReason?: string; treePinned: boolean; hasRelations: boolean; tagCount: number; hasNote: boolean; ocrReady: boolean; needsInPlaceConfirm: boolean; thumbUrl?: string; mediaUrl?: string }
+export interface DuplicateGroupDTO { sha256: string; sizeBytes: number; items: DuplicateItemDTO[]; recommendedKeepUid: string; keepLockedUid?: string; protectedOnly: boolean; safeToBulkMerge: boolean; removableCount: number; removableBytes: number }
+export interface DuplicateScanDTO { groups: DuplicateGroupDTO[]; groupCount: number; removableCount: number; removableBytes: number; safeGroupCount: number; scanned: number; hashed: number; skipped: number; canScan: boolean }
 export interface DuplicateBadgeDTO { groups: number }
 export interface DuplicateMergePreviewReq { keepId: string; removeIds: string[] }
-export interface DuplicateMergePreviewDTO {
-  keepId: string
-  keepUid: string
-  keepTitle: string
-  removeIds: string[]
-  removeCount: number
-  removeBytes: number
-  mergedTags: string[]
-  addedTags: string[]
-  mergedNote: string
-  noteChanged: boolean
-  appendedSources: string[]
-  relations: number
-  requiresInPlaceConfirm: boolean
-  canMerge: boolean
-  problem?: string
-}
+export interface DuplicateMergePreviewDTO { keepId: string; keepUid: string; keepTitle: string; removeIds: string[]; removeCount: number; removeBytes: number; mergedTags: string[]; addedTags: string[]; mergedNote: string; noteChanged: boolean; appendedSources: string[]; relations: number; requiresInPlaceConfirm: boolean; canMerge: boolean; problem?: string }
 export interface DuplicateMergeReq { keepId: string; removeIds: string[]; confirmInPlace?: boolean; noteOverride?: string }
 export interface DuplicateMergeResultDTO { status: 'performed' | 'needs_confirm' | 'failed'; message: string; keepId: string; removed: number; canUndo: boolean; mergedTags: string[]; mergedNote: string }
 export interface BatchMergeDuplicatesResultDTO { groups: number; removed: number; bytes: number; skipped: number; canUndo: boolean; message: string }
 export interface DuplicateAINoteDTO { note: string; model: string }
 export interface DuplicatesFoundEvent { count: number }
 // 032 视觉相似图去重与 3D 建模弱提示（M2）。
-export interface VisualDuplicateItemDTO {
-  id: string
-  uid: string
-  title: string
-  ext: string
-  storage: string
-  mountUid: string
-  mountName: string
-  relPath: string
-  sizeBytes: number
-  createdAt: string
-  pixelWidth: number
-  pixelHeight: number
-  thumbUrl?: string
-  mediaUrl?: string
-  inPlace: boolean
-  protected: boolean
-  protectedReason?: string
-  treePinned: boolean
-  hasRelations: boolean
-  tagCount: number
-  hasNote: boolean
-  ocrReady: boolean
-  needsInPlaceConfirm: boolean
-  similarity: number
-}
-export interface VisualDuplicateGroupDTO {
-  key: string
-  items: VisualDuplicateItemDTO[]
-  recommendedKeepUid: string
-  keepLockedUid?: string
-  protectedOnly: boolean
-  minSimilarity: number
-}
-export interface VisualDuplicateScanDTO {
-  imageGroups: VisualDuplicateGroupDTO[]
-  modelGroups: VisualDuplicateGroupDTO[]
-  indexed: number
-  total: number
-  threshold: number
-  running: boolean
-  canIndex: boolean
-}
+export interface VisualDuplicateItemDTO { id: string; uid: string; title: string; ext: string; storage: string; mountUid: string; mountName: string; relPath: string; sizeBytes: number; createdAt: string; pixelWidth: number; pixelHeight: number; thumbUrl?: string; mediaUrl?: string; inPlace: boolean; protected: boolean; protectedReason?: string; treePinned: boolean; hasRelations: boolean; tagCount: number; hasNote: boolean; ocrReady: boolean; needsInPlaceConfirm: boolean; similarity: number }
+export interface VisualDuplicateGroupDTO { key: string; items: VisualDuplicateItemDTO[]; recommendedKeepUid: string; keepLockedUid?: string; protectedOnly: boolean; minSimilarity: number }
+export interface VisualDuplicateScanDTO { imageGroups: VisualDuplicateGroupDTO[]; modelGroups: VisualDuplicateGroupDTO[]; indexed: number; total: number; threshold: number; running: boolean; canIndex: boolean }
 export interface VisualPairResultDTO { status: string; message: string; fromUid?: string; toUid?: string; ignored?: boolean }
 export interface IgnoredDuplicatePairDTO { key: string; aUid: string; bUid: string; aTitle: string; bTitle: string; aExists: boolean; bExists: boolean }
 export interface IgnoredDuplicatePairsDTO { pairs: IgnoredDuplicatePairDTO[]; count: number }
@@ -200,17 +101,7 @@ export interface CollectionPlatformDTO { id: string; label: string; hosts: strin
 export interface ImportBookmarksReq { platformId?: string; extraTags?: string[] }
 export interface ImportBookmarksContentReq { content: string; formatHint?: string; platformId?: string; extraTags?: string[] }
 export interface ImportBookmarksResultDTO { canceled: boolean; source?: string; total: number; imported: number; skipped: number; failed: number; message: string }
-export interface PreferencesDTO {
-  smartViews?: SmartView[]
-  displayName: string; initials: string; avatarTone: string; email: string; role: string; bio: string
-  themePreset: string; primaryHex: string; surfaceHex: string; fontFamily: string; fontSizePx: number
-  notchEnabled: boolean; notchHoverExpand: boolean; notchHoverDelayMs: number
-  notchShowRecent: boolean; notchShowQuickText: boolean; notchShowOrganize: boolean
-  defaultDropMountUid: string; lastWorkspaceDir: string; appVersion: string; fontScale?: number
-  collectionPlatforms?: CollectionPlatformDTO[]; screenshotCleanupRules?: ScreenshotCleanupRuleDTO[]; notchLine: NotchLinePrefsDTO; availableNotchEntries: NotchEntryDescriptorDTO[]
-  capture?: CapturePrefsDTO | null; hotkeys?: HotkeysPrefsDTO | null
-  themeMode?: ThemeMode; accentTone?: string; accentHex?: string; gridView?: GridViewMode; gridDensity?: number; gridSize?: number; showCardTitles?: boolean
-}
+export interface PreferencesDTO { smartViews?: SmartView[]; displayName: string; initials: string; avatarTone: string; email: string; role: string; bio: string; themePreset: string; primaryHex: string; surfaceHex: string; fontFamily: string; fontSizePx: number; notchEnabled: boolean; notchHoverExpand: boolean; notchHoverDelayMs: number; notchShowRecent: boolean; notchShowQuickText: boolean; notchShowOrganize: boolean; defaultDropMountUid: string; lastWorkspaceDir: string; appVersion: string; fontScale?: number; collectionPlatforms?: CollectionPlatformDTO[]; screenshotCleanupRules?: ScreenshotCleanupRuleDTO[]; notchLine: NotchLinePrefsDTO; availableNotchEntries: NotchEntryDescriptorDTO[]; capture?: CapturePrefsDTO | null; hotkeys?: HotkeysPrefsDTO | null; themeMode?: ThemeMode; accentTone?: string; accentHex?: string; gridView?: GridViewMode; gridDensity?: number; gridSize?: number; showCardTitles?: boolean }
 export interface PaceChangedEvent { level: 'normal' | 'reduced' | 'paused'; thermal: string; memoryPressure: string; onBattery: boolean; motionPaused: boolean }
 export interface CapturePrefsDTO { autoTakeover: boolean; allowOverrideCustom: boolean }
 export interface CaptureStatusDTO { enabled: boolean; active: boolean; targetDir: string; conflictKind: string; conflictMessage?: string; originalLocation?: string; hasBackupLock: boolean }
@@ -252,33 +143,8 @@ export interface NotchLineEntryPrefDTO { key: string; enabled: boolean; order: n
 export interface NotchLinePrefsDTO { entries: NotchLineEntryPrefDTO[]; styleOverrides: Record<string, TileStyleDTO>; defaultItemSize: TileSize; defaultItemSkin: TileSkin; pins: string[]; dismissed: string[]; clearedAt: number }
 export interface NotchEntryDescriptorDTO { key: string; source: string; pluginId?: string; entryId: string; title: string; iconName?: string; action: PluginEntryActionDTO; defaultStyle: TileStyleDTO; badgeEnabled: boolean; badge?: number; summary?: string; progress?: number }
 export interface LineFilterEvent { filter: 'pins' | 'recent' }
-export interface AssetVersionDTO {
-  versionNum: number
-  snapshotSha: string
-  contentKind: string
-  byteSize: number
-  note: string
-  mimeType: string
-  ext: string
-  createdAt: string
-  mediaUrl?: string
-}
-export interface AssetTreeNodeDTO {
-  id: string
-  parentId: string
-  nodeKind: 'branch' | 'asset'
-  name: string
-  assetKind?: string
-  itemId?: string
-  itemUid?: string
-  sortOrder: number
-  usageHint?: string
-  pinnedVersion?: number
-  latestVersion?: number
-  offline?: boolean
-  sourceLabel?: string
-  versions?: AssetVersionDTO[]
-}
+export interface AssetVersionDTO { versionNum: number; snapshotSha: string; contentKind: string; byteSize: number; note: string; mimeType: string; ext: string; createdAt: string; mediaUrl?: string }
+export interface AssetTreeNodeDTO { id: string; parentId: string; nodeKind: 'branch' | 'asset'; name: string; assetKind?: string; itemId?: string; itemUid?: string; sortOrder: number; usageHint?: string; pinnedVersion?: number; latestVersion?: number; offline?: boolean; sourceLabel?: string; versions?: AssetVersionDTO[] }
 export interface AssetTreeResp { nodes: AssetTreeNodeDTO[] }
 export interface AssetVersionsResp { itemId: string; pinnedVersion: number; latestVersion: number; versions: AssetVersionDTO[] }
 export interface AssetVersionContentDTO { version: AssetVersionDTO; text: string }
@@ -291,21 +157,13 @@ export interface PinAssetVersionReq { itemId: string; versionNum: number }
 export interface ReadAssetVersionReq { itemId: string; versionNum: number }
 export interface StartItemDragReq { displayed?: boolean; itemIds: string[]; width?: number; height?: number }
 export interface StartItemDragResp { started: boolean }
-
 export interface WorkPoint { x: number; y: number }
 export interface WorkMark { uid: string; hash: string; text: string; point?: WorkPoint; at: number; replaces?: number }
 export interface WorkFile { readOnly: boolean; uid: string; name: string; hash: string; kind: string; changed: boolean; related: boolean; pending: boolean; problem: string }
 export interface WorkDesk {
-  library: string
-  work: { id: string; title: string; revision: number; main: string; marks: WorkMark[] | null; sources: Record<number, string> | null }
-  choices: { id: string; title: string; matches: boolean }[]
-  files: WorkFile[]
-  active: boolean; latest: number; pinned: number
+  library: string; work: { id: string; title: string; revision: number; main: string; marks: WorkMark[] | null; sources: Record<number, string> | null }; choices: { id: string; title: string; matches: boolean }[]
+  files: WorkFile[]; active: boolean; latest: number; pinned: number
 }
 export interface WorkQuery { id: string; ids: string[] }
-export interface WorkEdit extends WorkQuery {
-  library: string; revision: number; latest: number; title: string; target: string; branch: string
-  action: 'save' | 'bind' | 'adopt' | 'restore' | 'revise' | 'relate' | 'unlink' | 'remove' | 'accept' | 'mark'
-  hashes: string[]; text: string; point?: WorkPoint; replaces: number
-}
+export interface WorkEdit extends WorkQuery { library: string; revision: number; latest: number; title: string; target: string; branch: string; action: 'save' | 'bind' | 'adopt' | 'restore' | 'revise' | 'relate' | 'unlink' | 'remove' | 'accept' | 'mark'; hashes: string[]; text: string; point?: WorkPoint; replaces: number }
 export interface WorkExport { id: string; library: string; revision: number; version: number; expected: number; files: string[]; marks: number[] }

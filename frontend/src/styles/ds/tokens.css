@@ -1,4 +1,3 @@
-/* Pond 紧凑设计令牌 · 2/4/6/8/12/16/24px 栅格 / 8px–40px 圆角 / 正文 13px 标题 14px 页面标题 16px / 立体光影限独立栏 */
 :root{--ds-radius-xs:8px;--ds-radius-sm:8px;--ds-radius-md:8px;--ds-radius-lg:12px;--ds-radius-xl:16px;--ds-radius-2xl:20px;--ds-radius-3xl:24px;--ds-radius-4xl:32px;--ds-radius-5xl:40px;--ds-radius-full:9999px;--ds-radius-app-icon:33%;--ds-radius-source:22%;--ds-corner-icon:round;--ds-size-xs:24px;--ds-size-sm:28px;--ds-size-md:32px;--ds-title-bar-height:48px;--ds-space-2xs:2px;--ds-space-xs:4px;--ds-space-sm:6px;--ds-space-md:8px;--ds-space-lg:12px;--ds-space-xl:16px;--ds-space-2xl:24px;--ds-space-3xl:32px;--ds-space-4xl:40px}
 :root,[data-theme]{--ds-shadow-border:0 0 0 var(--ds-border-width) var(--ds-border-subtle);--ds-shadow-color:oklch(0% 0 0/.12);--ds-shadow-low:0 1px 2px oklch(0% 0 0/.04);--ds-shadow-menu:0 0 0 var(--ds-border-width) var(--ds-border-subtle), 0 8px 24px oklch(0% 0 0/.08);--ds-shadow-button:0 0 0 var(--ds-border-width) var(--ds-border-subtle);--ds-shadow-outline:0 0 0 var(--ds-border-width) var(--ds-border-subtle);--ds-shadow-raised:0 0 0 var(--ds-border-width) var(--ds-border-subtle);--ds-shadow-control:0 0 0 1px var(--ds-border-strong);--ds-shadow-overlay:0 0 0 var(--ds-border-width) var(--ds-border-subtle);--ds-shadow-dialog:0 0 0 var(--ds-border-width) var(--ds-border-subtle), 0 16px 32px oklch(0% 0 0/.1)}
 [data-theme=dark]{--ds-shadow-color:oklch(0% 0 0/.36);--ds-shadow-low:0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.12);--ds-shadow-menu:0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.12);--ds-shadow-border:0 0 0 1px var(--ds-border-subtle);--ds-shadow-raised:inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle);--ds-shadow-control:0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.12);--ds-shadow-overlay:0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.12);--ds-shadow-dialog:0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.12)}
@@ -19,19 +18,6 @@ html[data-theme=dark]{color-scheme:dark}
 :root{--ds-cursor-interactive:default}
 button,a,label[for],summary,[role=button],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=tab],[role=switch],[role=link]{cursor:var(--ds-cursor-interactive)}
 html,body{overscroll-behavior:none;min-height:100dvh;overflow:clip}
-
-/* 选中底色跟随主题和用户的强调色，正文沿用主前景色。 */
 :root { --ds-nav-selected: color-mix(in srgb, var(--ds-accent-tint) 64%, var(--ds-surface-secondary)); }
-
-/* 独立栏的光源在左上方。深色槽在两种主题里使用相同的白色图标与按键。 */
-:root {
-  --ds-rail-tray: #242733;
-  --ds-rail-rim: #3e414e;
-  --ds-rail-base: #1c1f29;
-  --ds-rail-ink: #f8f9fc;
-  --ds-rail-highlight: rgb(255 255 255 / 32%);
-  --ds-rail-shade: rgb(9 12 23 / 32%);
-  --ds-rail-icon: drop-shadow(0 1px 0 rgb(255 255 255 / 85%)) drop-shadow(0 .5px .5px rgb(9 12 23 / 19%));
-  --ds-rail-icon-light: drop-shadow(0 1px 0 rgb(9 12 23 / 55%)) drop-shadow(0 1px 1px var(--ds-rail-shade));
-}
+:root { --ds-rail-tray: #242733; --ds-rail-rim: #3e414e; --ds-rail-base: #1c1f29; --ds-rail-ink: #f8f9fc; --ds-rail-highlight: rgb(255 255 255 / 32%); --ds-rail-shade: rgb(9 12 23 / 32%); --ds-rail-icon: drop-shadow(0 1px 0 rgb(255 255 255 / 85%)) drop-shadow(0 .5px .5px rgb(9 12 23 / 19%)); --ds-rail-icon-light: drop-shadow(0 1px 0 rgb(9 12 23 / 55%)) drop-shadow(0 1px 1px var(--ds-rail-shade)); }
 [data-theme=dark] { --ds-rail-icon: var(--ds-rail-icon-light); }

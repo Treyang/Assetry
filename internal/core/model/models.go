@@ -25,8 +25,7 @@ func (k AssetKind) DisplayName() string { return mapOr(assetKindNames, k, "其�
 func (k AssetKind) ShortLabel() string  { return mapOr(assetKindNames, k, "素材") }
 func AssetKindFromFileExt(ext string) AssetKind {
 	switch strings.ToLower(ext) {
-	case ".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".heic", ".heif", ".tiff", ".tif", ".gif", ".bmp", ".avif", ".svg", ".tga", ".ico", ".icns", ".jxl", ".exr", ".hdr", ".hif",
-		".arw", ".cr2", ".cr3", ".crw", ".dng", ".erf", ".mrw", ".nef", ".nrw", ".orf", ".pef", ".raf", ".raw", ".rw2", ".sr2", ".srw", ".x3f", ".3fr":
+	case ".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".heic", ".heif", ".tiff", ".tif", ".gif", ".bmp", ".avif", ".svg", ".tga", ".ico", ".icns", ".jxl", ".exr", ".hdr", ".hif", ".arw", ".cr2", ".cr3", ".crw", ".dng", ".erf", ".mrw", ".nef", ".nrw", ".orf", ".pef", ".raf", ".raw", ".rw2", ".sr2", ".srw", ".x3f", ".3fr":
 		return AssetKindImage
 	case ".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mpg", ".mpeg", ".mts", ".m2ts", ".wmv", ".flv", ".3gp", ".f4v":
 		return AssetKindVideo
@@ -69,36 +68,38 @@ func (o OCRStatus) ExtractedText() string {
 	return ""
 }
 
-type FileHealth struct {
-	Missing              bool
-	ExpectedRelativePath string
-}
-type AssetItem struct {
-	ID, UID, Title, Note, SourceURL, LocalFilePath, Storage, RelativePath, Sha256, ThumbPath, Ext string
-	Kind                                                                                          AssetKind
-	Tags                                                                                          []string
-	OCR                                                                                           OCRStatus
-	FileHealth                                                                                    FileHealth
-	AspectRatio                                                                                   float64
-	CreatedAt, UpdatedAt                                                                          time.Time
-	ThumbStatus                                                                                   OCRStatusKind
-	SizeBytes                                                                                     int64
-	FactsReady                                                                                    bool
-	DurationSeconds                                                                               float64
-	ImageLabels                                                                                   string
-	PixelWidth, PixelHeight, BodyRuneCount, BodyBytes, MediaIndex                                 int
-	ExternalSource, ExternalID                                                                    string
-	HasExternalVideo, TitleLocked, TierLocked                                                     bool
-	ExternalAuthorName, ExternalAuthorHandle, ExternalPostText, ExternalQuotedAuthor              string
-	ExternalQuotedText, ExternalQuotedURL, ExternalPublishedAt, ExternalAltText                   string
-	ExternalPosterURL, AITitleStatus, AITitleModel, AITitleError, MountUID, AISummary, BlurHash   string
-	MountID                                                                                       int64
-	Space                                                                                         ItemSpace
-	AssetTier                                                                                     AssetTier
-	AIOutputs                                                                                     []AIRuleOutputRecord
-	DominantColors                                                                                []string
-}
-type AIRuleOutputRecord struct{ RuleID, RuleName, Text, Model, Format, UpdatedAt string }
+type (
+	FileHealth struct {
+		Missing              bool
+		ExpectedRelativePath string
+	}
+	AssetItem struct {
+		ID, UID, Title, Note, SourceURL, LocalFilePath, Storage, RelativePath, Sha256, ThumbPath, Ext string
+		Kind                                                                                          AssetKind
+		Tags                                                                                          []string
+		OCR                                                                                           OCRStatus
+		FileHealth                                                                                    FileHealth
+		AspectRatio                                                                                   float64
+		CreatedAt, UpdatedAt                                                                          time.Time
+		ThumbStatus                                                                                   OCRStatusKind
+		SizeBytes                                                                                     int64
+		FactsReady                                                                                    bool
+		DurationSeconds                                                                               float64
+		ImageLabels                                                                                   string
+		PixelWidth, PixelHeight, BodyRuneCount, BodyBytes, MediaIndex                                 int
+		ExternalSource, ExternalID                                                                    string
+		HasExternalVideo, TitleLocked, TierLocked                                                     bool
+		ExternalAuthorName, ExternalAuthorHandle, ExternalPostText, ExternalQuotedAuthor              string
+		ExternalQuotedText, ExternalQuotedURL, ExternalPublishedAt, ExternalAltText                   string
+		ExternalPosterURL, AITitleStatus, AITitleModel, AITitleError, MountUID, AISummary, BlurHash   string
+		MountID                                                                                       int64
+		Space                                                                                         ItemSpace
+		AssetTier                                                                                     AssetTier
+		AIOutputs                                                                                     []AIRuleOutputRecord
+		DominantColors                                                                                []string
+	}
+	AIRuleOutputRecord struct{ RuleID, RuleName, Text, Model, Format, UpdatedAt string }
+)
 
 func (a AssetItem) IsUntagged() bool { return len(a.Tags) == 0 }
 
@@ -116,28 +117,29 @@ const (
 	FilterByMount
 )
 
-type SidebarFilter struct {
-	Kind                    SidebarFilterKind
-	AssetKind               AssetKind
-	Tag, Platform, MountUID string
-}
-type ItemQuery struct {
-	Text                          string
-	Filter                        SidebarFilter
-	UntaggedOnly                  bool
-	Space                         ItemSpace
-	AssetTier                     AssetTier
-	MountUIDs, Exts, Tags, Colors []string
-	KindGroup                     KindGroup
-	SortBy                        string
-}
-type TagCount struct {
-	Tag   string
-	Count int
-}
-
-type NoticeChannel int
-type NoticeKind int
+type (
+	SidebarFilter struct {
+		Kind                    SidebarFilterKind
+		AssetKind               AssetKind
+		Tag, Platform, MountUID string
+	}
+	ItemQuery struct {
+		Text                          string
+		Filter                        SidebarFilter
+		UntaggedOnly                  bool
+		Space                         ItemSpace
+		AssetTier                     AssetTier
+		MountUIDs, Exts, Tags, Colors []string
+		KindGroup                     KindGroup
+		SortBy                        string
+	}
+	TagCount struct {
+		Tag   string
+		Count int
+	}
+	NoticeChannel int
+	NoticeKind    int
+)
 
 const (
 	NoticeChannelMain NoticeChannel = iota
@@ -157,16 +159,18 @@ const (
 	NoticeOnboardingRequired
 )
 
-type Notice struct {
-	Channel NoticeChannel
-	Kind    NoticeKind
-	Text    string
+type (
+	Notice struct {
+		Channel NoticeChannel
+		Kind    NoticeKind
+		Text    string
+	}
+	Notifier     interface{ Notice(Notice) }
+	NoopNotifier struct{}
+)
+
+func (NoopNotifier) Notice(Notice) {
 }
-type Notifier interface{ Notice(Notice) }
-type NoopNotifier struct{}
-
-func (NoopNotifier) Notice(Notice) {}
-
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if v != "" {
@@ -216,60 +220,40 @@ func ParseHTTPURL(raw string) (*url.URL, bool) {
 	return u, err == nil && u.Host != ""
 }
 
-// TreeBranch 表示资产树中的逻辑分组节点，独立于磁盘目录结构。
-type TreeBranch struct {
-	ID        string
-	ParentID  string
-	Name      string
-	SortOrder int
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
-// AssetVersion 表示某一份资产的单个不可变演进切片。
-type AssetVersion struct {
-	ItemUID     string
-	VersionNum  int
-	SnapshotSHA string
-	ContentKind string
-	ByteSize    int64
-	Note        string
-	MimeType    string
-	Ext         string
-	CreatedAt   time.Time
-}
-
-// TreePlacement 记录已精选资产在树上的逻辑挂靠位置与展示版本固定策略。
-type TreePlacement struct {
-	ItemUID       string
-	BranchID      string
-	SortOrder     int
-	UsageHint     string
-	PinnedVersion int // 0 表示跟随最新版本；>=1 表示固定展示该版本
-	Retired       bool
-	UpdatedAt     time.Time
-}
-
-// AssetTreeNode 表示前端渲染树所需的聚合节点（分支或已精选资产）。
-type AssetTreeNode struct {
-	ID            string
-	ParentID      string
-	NodeKind      string // "branch" | "asset"
-	Name          string
-	AssetKind     string
-	ItemID        string
-	ItemUID       string
-	SortOrder     int
-	UsageHint     string
-	PinnedVersion int
-	LatestVersion int
-	Offline       bool
-	SourceLabel   string
-	Versions      []AssetVersion
-}
-
-// AssetTreeState 是资产树完整读快照（无精选内容时 Nodes 仅含空切片或未空分支）。
-type AssetTreeState struct {
-	Branches []TreeBranch
-	Nodes    []AssetTreeNode
-}
+type (
+	TreeBranch struct {
+		ID, ParentID, Name   string
+		SortOrder            int
+		CreatedAt, UpdatedAt time.Time
+	}
+	AssetVersion struct {
+		ItemUID                  string
+		VersionNum               int
+		SnapshotSHA, ContentKind string
+		ByteSize                 int64
+		Note, MimeType, Ext      string
+		CreatedAt                time.Time
+	}
+	TreePlacement struct {
+		ItemUID, BranchID string
+		SortOrder         int
+		UsageHint         string
+		PinnedVersion     int
+		Retired           bool
+		UpdatedAt         time.Time
+	}
+	AssetTreeNode struct {
+		ID, ParentID, NodeKind, Name, AssetKind, ItemID string
+		ItemUID                                         string
+		SortOrder                                       int
+		UsageHint                                       string
+		PinnedVersion, LatestVersion                    int
+		Offline                                         bool
+		SourceLabel                                     string
+		Versions                                        []AssetVersion // 0 表示跟随最新版本；>=1 表示固定展示该版本
+	}
+	AssetTreeState struct {
+		Branches []TreeBranch
+		Nodes    []AssetTreeNode
+	}
+)

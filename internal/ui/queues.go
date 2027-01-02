@@ -377,9 +377,7 @@ func (a *AppController) pumpVisual() {
 		complete: func(job core.VisualJob, info core.VisualInfo, runErr error) {
 			if err := a.store.CompleteVisual(job, info, runErr); err != nil {
 				log.Printf("assetry/visual: 回写视觉派生失败(%s): %v", job.ItemID, err)
-				if job.UID != "" && runErr != nil {
-					a.pumpVisual()
-				}
+				when(job.UID != "" && runErr != nil, func() { a.pumpVisual() })
 				return
 			}
 			when(runErr == nil, func() { a.scheduleQueueNotify("visual", nil, false); a.pumpVisual() })
@@ -430,9 +428,7 @@ func (a *AppController) syncMountWatchers() {
 		if len(order) >= maxMountWatchers {
 			break
 		}
-		if m.State == model.MountStateOnline && !m.IsSystemHidden() && strings.TrimSpace(m.RootPath) != "" && core.IsSmallTextMount(m, items) {
-			desired[m.UID], order = m, append(order, m.UID)
-		}
+		when(m.State == model.MountStateOnline && !m.IsSystemHidden() && strings.TrimSpace(m.RootPath) != "" && core.IsSmallTextMount(m, items), func() { desired[m.UID], order = m, append(order, m.UID) })
 	}
 	var stale []*mountWatcherEntry
 	withLock(&a.mountWatchMu, func() {

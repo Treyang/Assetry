@@ -56,7 +56,6 @@ type ExternalClipInput struct {
 	ImageBytes                                                                          []byte
 }
 
-// ValidateDestination 保留旧客户端未指定归属时的分流规则。
 func (in ExternalClipInput) ValidateDestination() error {
 	if in.Destination != "" {
 		switch strings.ToLower(strings.TrimSpace(in.Kind)) {
@@ -65,7 +64,6 @@ func (in ExternalClipInput) ValidateDestination() error {
 				return ExternalErrorf(ExternalErrorInvalidInput, "媒体缺少有效的原始地址")
 			}
 		case "video":
-			// 收藏夹不下载视频文件，允许仅带网页原链接与封面地址作为链接卡入库。
 			if in.Destination == "collection" {
 				if u, ok := ParseHTTPURL(strings.TrimSpace(firstNonEmpty(in.SourceURL, in.URL))); !ok || u.User != nil {
 					return ExternalErrorf(ExternalErrorInvalidInput, "视频收藏缺少有效的网页原链接")
@@ -134,7 +132,6 @@ type ExternalSyncReport struct {
 	Inserted, Updated, Skipped, Failed int
 	Errors                             []ExternalSyncItemError
 }
-
 type externalMetaFacts struct {
 	MediaIndex    *int                            `json:"media_index"`
 	MediaType     string                          `json:"media_type"`

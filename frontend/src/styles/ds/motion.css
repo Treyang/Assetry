@@ -1,4 +1,3 @@
-/* Pond v2.10.0 动效与微交互（prefers-reduced-motion 与 data-motion-paused 等价降级） */
 @property --window-left-width { syntax: '<length>'; inherits: false; initial-value: 0px; }
 @property --window-right-width { syntax: '<length>'; inherits: false; initial-value: 0px; }
 @property --scroll-fade-start { syntax: '<length>'; inherits: false; initial-value: 0px; }

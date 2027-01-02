@@ -22,9 +22,7 @@ type (
 		ItemCount  int    `json:"itemCount"`
 		ViewMode   string `json:"viewMode"`
 		IsSystem   bool   `json:"isSystem"`
-		// Hidden 标记不在资产库「文件夹」列表渲染的内置目录（「全部」的 system_inbox 与 system_screenshots），
-		// 前端靠它把截屏与「全部」从文件夹列表移出，同时保留挂载信息用于截屏隔离判断。
-		Hidden bool `json:"hidden,omitempty"`
+		Hidden     bool   `json:"hidden,omitempty"`
 	}
 	TagCountDTO struct {
 		Tag   string `json:"tag"`
@@ -83,28 +81,26 @@ type (
 		BannerToast      string          `json:"bannerToast,omitempty"`
 	}
 	SearchRequest struct {
-		RelatedTag  string   `json:"relatedTag,omitempty"`
-		Query       string   `json:"query"`
-		Scope       string   `json:"scope"`
-		MountUID    string   `json:"mountUid"`
-		RelPath     string   `json:"relPath"`
-		Platform    string   `json:"platform"`
-		KindGroup   string   `json:"kindGroup"`
-		Exts        []string `json:"exts"`
-		Tags        []string `json:"tags"`
-		TagsAny     []string `json:"tagsAny,omitempty"`
-		TagsNot     []string `json:"tagsNot,omitempty"`
-		ScopePinned bool     `json:"scopePinned"`
-		AssetsOnly  bool     `json:"assetsOnly,omitempty"`
-		Limit       int      `json:"limit"`
-		Offset      int      `json:"offset,omitempty"`
-		Colors      []string `json:"colors,omitempty"`
-		SortBy      string   `json:"sortBy,omitempty"`
-		SearchMode  string   `json:"searchMode,omitempty"`
-		// CreatedAfter / CreatedBefore 是截屏时间范围筛选的上下界（Unix 毫秒，0 表示不限），
-		// 用于「全部截屏 / 今天 / 本周 / 清理档位」；判定基准是条目 created_at。
-		CreatedAfter  int64 `json:"createdAfter,omitempty"`
-		CreatedBefore int64 `json:"createdBefore,omitempty"`
+		RelatedTag    string   `json:"relatedTag,omitempty"`
+		Query         string   `json:"query"`
+		Scope         string   `json:"scope"`
+		MountUID      string   `json:"mountUid"`
+		RelPath       string   `json:"relPath"`
+		Platform      string   `json:"platform"`
+		KindGroup     string   `json:"kindGroup"`
+		Exts          []string `json:"exts"`
+		Tags          []string `json:"tags"`
+		TagsAny       []string `json:"tagsAny,omitempty"`
+		TagsNot       []string `json:"tagsNot,omitempty"`
+		ScopePinned   bool     `json:"scopePinned"`
+		AssetsOnly    bool     `json:"assetsOnly,omitempty"`
+		Limit         int      `json:"limit"`
+		Offset        int      `json:"offset,omitempty"`
+		Colors        []string `json:"colors,omitempty"`
+		SortBy        string   `json:"sortBy,omitempty"`
+		SearchMode    string   `json:"searchMode,omitempty"`
+		CreatedAfter  int64    `json:"createdAfter,omitempty"`
+		CreatedBefore int64    `json:"createdBefore,omitempty"`
 	}
 	ScreenshotCleanupRuleDTO struct {
 		ID    string `json:"id"`
@@ -161,27 +157,25 @@ type (
 		Moved   int    `json:"moved"`
 		Message string `json:"message"`
 	}
-	// 031 精确去重：范围仅资产库普通条目，收藏夹与截屏永远不进入。
 	DuplicateItemDTO struct {
-		ID              string `json:"id"`
-		UID             string `json:"uid"`
-		Title           string `json:"title"`
-		Ext             string `json:"ext"`
-		Storage         string `json:"storage"`
-		MountUID        string `json:"mountUid"`
-		MountName       string `json:"mountName"`
-		RelPath         string `json:"relPath"`
-		SizeBytes       int64  `json:"sizeBytes"`
-		CreatedAt       string `json:"createdAt"`
-		InPlace         bool   `json:"inPlace"`
-		Protected       bool   `json:"protected"`
-		ProtectedReason string `json:"protectedReason,omitempty"`
-		TreePinned      bool   `json:"treePinned"`
-		HasRelations    bool   `json:"hasRelations"`
-		TagCount        int    `json:"tagCount"`
-		HasNote         bool   `json:"hasNote"`
-		OCRReady        bool   `json:"ocrReady"`
-		// NeedsInPlaceConfirm 表示移除该项会把用户库内原文件移入系统废纸篓，必须二次确认。
+		ID                  string `json:"id"`
+		UID                 string `json:"uid"`
+		Title               string `json:"title"`
+		Ext                 string `json:"ext"`
+		Storage             string `json:"storage"`
+		MountUID            string `json:"mountUid"`
+		MountName           string `json:"mountName"`
+		RelPath             string `json:"relPath"`
+		SizeBytes           int64  `json:"sizeBytes"`
+		CreatedAt           string `json:"createdAt"`
+		InPlace             bool   `json:"inPlace"`
+		Protected           bool   `json:"protected"`
+		ProtectedReason     string `json:"protectedReason,omitempty"`
+		TreePinned          bool   `json:"treePinned"`
+		HasRelations        bool   `json:"hasRelations"`
+		TagCount            int    `json:"tagCount"`
+		HasNote             bool   `json:"hasNote"`
+		OCRReady            bool   `json:"ocrReady"`
 		NeedsInPlaceConfirm bool   `json:"needsInPlaceConfirm"`
 		ThumbURL            string `json:"thumbUrl,omitempty"`
 		MediaURL            string `json:"mediaUrl,omitempty"`
@@ -263,7 +257,6 @@ type (
 		Note  string `json:"note"`
 		Model string `json:"model"`
 	}
-	// 032 视觉相似图去重与 3D 建模弱提示（M2）。
 	VisualDuplicateItemDTO struct {
 		ID                  string  `json:"id"`
 		UID                 string  `json:"uid"`

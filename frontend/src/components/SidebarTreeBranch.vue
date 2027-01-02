@@ -3,69 +3,31 @@ import { computed } from 'vue'
 import type { TreeNodeDTO } from '../types/ipc'
 import { treeNodeExpandedStyle } from '../utils/drawerTree'
 import IconSvg from './IconSvg.vue'
-
 defineOptions({ name: 'SidebarTreeBranch' })
 const props = defineProps<{
-  mountUid: string
-  node: TreeNodeDTO
-  depth: number
-  activeMountUid: string
-  activeSubPath: string
-  isExpanded: (mountUid: string, node: TreeNodeDTO) => boolean
-  onNodeClick: (mountUid: string, node: TreeNodeDTO, ev?: MouseEvent | KeyboardEvent) => void
-  onNodeKeydown: (ev: KeyboardEvent, mountUid: string, node: TreeNodeDTO) => void
+  mountUid: string; node: TreeNodeDTO; depth: number; activeMountUid: string; activeSubPath: string; isExpanded: (mountUid: string, node: TreeNodeDTO) => boolean
+  onNodeClick: (mountUid: string, node: TreeNodeDTO, ev?: MouseEvent | KeyboardEvent) => void; onNodeKeydown: (ev: KeyboardEvent, mountUid: string, node: TreeNodeDTO) => void
 }>()
-
-const children = computed(() => Array.isArray(props.node.children) ? props.node.children : [])
-const expanded = computed(() => children.value.length > 0 && props.isExpanded(props.mountUid, props.node))
+const children = computed(() => Array.isArray(props.node.children) ? props.node.children : []); const expanded = computed(() => children.value.length > 0 && props.isExpanded(props.mountUid, props.node))
 const isActive = computed(() => props.activeMountUid === props.mountUid && props.activeSubPath === props.node.path)
 </script>
-
 <template>
   <div class="folder-branch">
-    <button
-      type="button"
-      class="nav-row sub-row"
-      :class="{ 'is-third': depth >= 2, 'is-active': isActive }"
-      :title="node.path"
-      :aria-expanded="children.length ? expanded : undefined"
-      @click="onNodeClick(mountUid, node, $event)"
-      @keydown="onNodeKeydown($event, mountUid, node)"
-    >
-      <IconSvg :name="expanded ? 'folder-open' : 'folder'" :size="16" />
-      <span class="row-label">{{ node.name }}</span><span class="row-count">{{ node.totalCount }}</span>
+    <button type="button" class="nav-row sub-row" :class="{ 'is-third': depth >= 2, 'is-active': isActive }" :title="node.path" :aria-expanded="children.length ? expanded : undefined" @click="onNodeClick(mountUid, node, $event)" @keydown="onNodeKeydown($event, mountUid, node)">
+      <IconSvg :name="expanded ? 'folder-open' : 'folder'" :size="16" /><span class="row-label">{{ node.name }}</span><span class="row-count">{{ node.totalCount }}</span>
     </button>
     <div v-if="expanded" class="subtree" :class="{ 'is-compact': treeNodeExpandedStyle(depth, expanded) }">
-      <SidebarTreeBranch
-        v-for="child in children"
-        :key="child.path"
-        :mount-uid="mountUid"
-        :node="child"
-        :depth="depth + 1"
-        :active-mount-uid="activeMountUid"
-        :active-sub-path="activeSubPath"
-        :is-expanded="isExpanded"
-        :on-node-click="onNodeClick"
-        :on-node-keydown="onNodeKeydown"
-      />
+      <SidebarTreeBranch v-for="child in children" :key="child.path" :mount-uid="mountUid" :node="child" :depth="depth + 1" :active-mount-uid="activeMountUid" :active-sub-path="activeSubPath" :is-expanded="isExpanded" :on-node-click="onNodeClick" :on-node-keydown="onNodeKeydown"/>
     </div>
   </div>
 </template>
-
 <style scoped>
-/* 子组件内元素必须在本文件 scoped 样式中完整声明（父组件 scoped 规则不会作用于子组件内部元素） */
 .folder-branch { position: relative; padding-left: var(--indent, 20px); }
 .subtree { --indent: 20px; --axis: calc(var(--ds-space-sm) + var(--ds-size-xs) / 2); }
 .subtree.is-compact { --indent: 12px; --axis: calc(var(--indent) * 0.9); }
-.folder-branch:not(:last-child)::before, .sub-row::after {
-  content: ''; position: absolute; top: 0; pointer-events: none;
-  border-left: 1px solid var(--directory-line);
-}
+.folder-branch:not(:last-child)::before, .sub-row::after { content: ''; position: absolute; top: 0; pointer-events: none; border-left: 1px solid var(--directory-line); }
 .folder-branch:not(:last-child)::before { left: var(--axis); bottom: 0; }
-.sub-row::after {
-  left: calc(var(--axis) - var(--indent)); height: 50%; width: var(--ds-space-md);
-  border-bottom: 1px solid var(--directory-line); border-bottom-left-radius: var(--ds-radius-xs);
-}
+.sub-row::after { left: calc(var(--axis) - var(--indent)); height: 50%; width: var(--ds-space-md); border-bottom: 1px solid var(--directory-line); border-bottom-left-radius: var(--ds-radius-xs); }
 .folder-branch:not(:last-child) > .sub-row::after { height: var(--ds-space-md); top: calc(50% - var(--ds-space-md)); }
 .is-compact > .folder-branch:not(:last-child) > .sub-row::after { width: calc(var(--indent) - var(--axis) + var(--ds-space-sm)); }
 .nav-row { --sidebar-fill: transparent; position: relative; isolation: isolate; width: 100%; min-height: var(--ds-size-sm); padding: 0 var(--ds-space-sm); border-radius: var(--ds-radius-md); display: flex; align-items: center; justify-content: flex-start; gap: var(--ds-space-sm); text-align: left; color: var(--ds-foreground-secondary); transition: color var(--ds-duration-fast) var(--ds-easing-standard), transform var(--ds-duration-release) var(--ds-easing-spring-ui); }

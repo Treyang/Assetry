@@ -330,20 +330,15 @@ func defaultBridgeConfigPath(fileName string) (string, error) {
 }
 func DefaultPairingPath() (string, error)     { return defaultBridgeConfigPath("bridge-pairing.json") }
 func DefaultRuntimePortPath() (string, error) { return defaultBridgeConfigPath("bridge-runtime.json") }
-func writeConfigJSONAtomic(path, label string, payload any) error {
+func writeConfigJSONAtomic(path, label string, payload any) (err error) {
+	defer catchErr(&err)
 	data, err := json.MarshalIndent(payload, "", "  ")
-	if err != nil {
-		return fmt.Errorf("序列化%s失败: %w", label, err)
-	}
+	checkf(err, "序列化%s失败", label)
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("保存%s失败: %w", label, err)
-	}
+	checkf(os.MkdirAll(dir, 0o700), "保存%s失败", label)
 	_ = os.Chmod(dir, 0o700)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*.tmp")
-	if err != nil {
-		return fmt.Errorf("保存%s失败: %w", label, err)
-	}
+	checkf(err, "保存%s失败", label)
 	tmpPath := tmp.Name()
 	if err = tmp.Chmod(0o600); err == nil {
 		_, err = tmp.Write(data)
@@ -391,7 +386,8 @@ func hashToken(token string) string {
 	s := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(s[:])
 }
-func LoadPairingStore(path string, now func() time.Time) (*PairingStore, error) {
+func LoadPairingStore(path string, now func() time.Time) (_ *PairingStore, err error) {
+	defer catchErr(&err)
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("配对凭证文件路径为空")
 	}
@@ -403,16 +399,12 @@ func LoadPairingStore(path string, now func() time.Time) (*PairingStore, error) 
 	if os.IsNotExist(err) {
 		return store, nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("读取浏览器扩展配对凭证失败: %w", err)
-	}
+	checkf(err, "读取浏览器扩展配对凭证失败")
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return store, nil
 	}
 	var file pairingFile
-	if err := json.Unmarshal(data, &file); err != nil {
-		return nil, fmt.Errorf("浏览器扩展配对凭证文件内容损坏: %w", err)
-	}
+	checkf(json.Unmarshal(data, &file), "浏览器扩展配对凭证文件内容损坏")
 	for i, p := range file.Pairings {
 		if !validExtensionID(p.ExtensionID) {
 			return nil, fmt.Errorf("配对凭证第 %d 条的扩展 ID 不合法: %q", i+1, p.ExtensionID)
@@ -876,7 +868,6 @@ func extensionSourceFromReferer(raw string) string {
 	}
 	return "chrome-extension://" + u.Host
 }
-
 func rateKey(origin string, present bool) string {
 	if !present {
 		return ""
@@ -1272,3 +1263,26 @@ func requireHTTPURLAbort(field, raw string, required bool) {
 	u, err := url.Parse(t)
 	abortIf(err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "", http.StatusBadRequest, "invalid_parameter", "%s 必须是以 http:// 或 https:// 开头的网页地址（不接受本地路径或其他协议）", field)
 }
+
+type tryErr struct{ err error }
+
+func catchErr(errp *error) {
+	if r := recover(); r != nil {
+		if te, ok := r.(tryErr); ok {
+			*errp = te.err
+			return
+		}
+		panic(r)
+	}
+}
+func check(err error) {
+	if err != nil {
+		panic(tryErr{err})
+	}
+}
+func checkf(err error, format string, args ...any) {
+	if err != nil {
+		panic(tryErr{fmt.Errorf(format+": %w", append(args, err)...)})
+	}
+}
+func must[T any](v T, err error) T { check(err); return v }

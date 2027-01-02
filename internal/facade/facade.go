@@ -71,25 +71,28 @@ type (
 		Capture    CaptureHooks
 	}
 	Service struct {
-		displayDirs                                               []string
-		store                                                     *core.LibraryStore
-		runOnMain                                                 func(func())
-		sys                                                       SystemHooks
-		bg                                                        BackgroundHooks
-		bridge                                                    BridgeHooks
-		prefs                                                     PreferenceHooks
-		plugins                                                   PluginHooks
-		capture                                                   CaptureHooks
-		bootstrapCacheValid, bootstrapCacheUndo, bootstrapCacheRO bool
-		bootstrapCacheRev, searchCacheRev, detailCacheRev         int64
-		bootstrapCacheHubDir                                      string
-		bootstrapCacheResp                                        BootstrapResponse
-		searchFastCache                                           map[searchFastKey]*searchCacheEntry
-		searchFastKeys                                            []searchFastKey
-		searchCache                                               map[string]*searchCacheEntry
-		searchCacheKeys                                           []string
-		detailCache                                               map[string]ItemDetailDTO
-		mediaCache                                                *mediaFileCache
+		displayDirs                                                                  []string
+		store                                                                        *core.LibraryStore
+		runOnMain                                                                    func(func())
+		sys                                                                          SystemHooks
+		bg                                                                           BackgroundHooks
+		bridge                                                                       BridgeHooks
+		prefs                                                                        PreferenceHooks
+		plugins                                                                      PluginHooks
+		capture                                                                      CaptureHooks
+		bootstrapCacheValid, bootstrapCacheUndo, bootstrapCacheRO                    bool
+		bootstrapCacheRev, searchCacheRev, detailCacheRev, tagCatalogRev, metaIdxRev int64
+		tagCatalog                                                                   core.TagCatalog
+		tagAliasMap                                                                  map[string]string
+		taggedOrLabeled                                                              []model.AssetItem
+		bootstrapCacheHubDir                                                         string
+		bootstrapCacheResp                                                           BootstrapResponse
+		searchFastCache                                                              map[searchFastKey]*searchCacheEntry
+		searchFastKeys                                                               []searchFastKey
+		searchCache                                                                  map[string]*searchCacheEntry
+		searchCacheKeys                                                              []string
+		detailCache                                                                  map[string]ItemDetailDTO
+		mediaCache                                                                   *mediaFileCache
 	}
 	searchFastKey struct {
 		scope, mountUID, relPath, platform, query, kindGroup, sortBy string
@@ -446,12 +449,8 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 				if len(untaggedPreviews) < 20 && !g.Cover.FileHealth.Missing {
 					dto := s.buildSummary(st, g.Cover)
 					preview := dto.ThumbURL
-					if preview == "" && g.Cover.Kind == model.AssetKindImage && g.Cover.SizeBytes > 0 && g.Cover.SizeBytes <= 256*1024 {
-						preview = dto.MediaURL
-					}
-					if preview != "" {
-						untaggedPreviews = append(untaggedPreviews, preview)
-					}
+					when(preview == "" && g.Cover.Kind == model.AssetKindImage && g.Cover.SizeBytes > 0 && g.Cover.SizeBytes <= 256*1024, func() { preview = dto.MediaURL })
+					when(preview != "", func() { untaggedPreviews = append(untaggedPreviews, preview) })
 				}
 			})
 			when(g.Cover.AssetTier == model.AssetTierAsset, func() { counts.Assets++ })
@@ -469,7 +468,7 @@ func (s *Service) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
 			return pick(a.Count != b.Count, b.Count-a.Count, compareFoldASCII(a.Tag, b.Tag))
 		})
 		mountDTOs := mapSlice(mounts, func(m model.Mount) MountDTO { return makeMountDTO(m, mountCounts[m.UID], items) })
-		catalog, err := st.TagCatalog()
+		catalog, _, err := s.getTagCatalog(st, rev)
 		if err != nil {
 			return BootstrapResponse{}, err
 		}
@@ -1015,9 +1014,6 @@ func (s *Service) IngestDroppedFiles(ctx context.Context, req DropFilesRequest) 
 func makeMountDTO(m model.Mount, count int, items []model.AssetItem) MountDTO {
 	return MountDTO{UID: m.UID, Name: m.DisplayName, RootPath: m.RootPath, Kind: string(m.Kind), Capability: string(m.Capability), State: string(m.State), ItemCount: count, ViewMode: core.InferMountViewMode(m, items), IsSystem: core.IsBuiltinMountKind(m.Kind), Hidden: isMountHiddenInFolders(m.Kind)}
 }
-
-// isMountHiddenInFolders 标记不进资产库「文件夹」列表的内置目录：
-// 「全部」（system_inbox，物理目录 files/）与截屏（system_screenshots）各有独立入口。
 func isMountHiddenInFolders(kind model.MountKind) bool {
 	return kind == model.MountKindSystemInbox || kind == model.MountKindSystemScreenshots
 }

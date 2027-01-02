@@ -4,22 +4,15 @@ import { assetryClient } from '../api/client'
 import type { ItemGroupDTO } from '../types/ipc'
 import { applyPreferencesTheme } from '../utils/theme'
 import CopyMorphButton from './CopyMorphButton.vue'
-
-const props = defineProps<{ entry: string }>()
-const title = computed(() => ({ journal: '今日日记', quicknote: '快捷记录', search: '搜索' }[props.entry] ?? '迷你浮窗'))
-const draft = ref(''), journalMountUid = ref(''), busy = ref(false), status = ref(''), query = ref(''), results = ref<ItemGroupDTO[]>([]), searching = ref(false)
-let searchTimer = 0, restoredEntry = ''
-const draftKey = (e: string) => `assetry-mini-draft-${e}`
-const saveDraftLocal = (e: string, v: string) => { try { localStorage.setItem(draftKey(e), v) } catch {} }
-
-watch(draft, (v) => saveDraftLocal(props.entry, v))
+const props = defineProps<{ entry: string }>(); const title = computed(() => ({ journal: '今日日记', quicknote: '快捷记录', search: '搜索' }[props.entry] ?? '迷你浮窗'))
+const draft = ref(''), journalMountUid = ref(''), busy = ref(false), status = ref(''), query = ref(''), results = ref<ItemGroupDTO[]>([]), searching = ref(false); let searchTimer = 0, restoredEntry = ''
+const draftKey = (e: string) => `assetry-mini-draft-${e}`; const saveDraftLocal = (e: string, v: string) => { try { localStorage.setItem(draftKey(e), v) } catch {} }; watch(draft, (v) => saveDraftLocal(props.entry, v))
 watch(() => props.entry, (entry) => {
   query.value = ''; results.value = []; status.value = ''
   if (entry === restoredEntry) return
   restoredEntry = entry
   try { draft.value = localStorage.getItem(draftKey(entry)) ?? '' } catch { draft.value = '' }
 }, { immediate: true })
-
 async function loadContext() {
   try {
     const [bs, prefs] = await Promise.all([assetryClient.getBootstrap(), assetryClient.getPreferences().catch(() => null)])
@@ -28,8 +21,7 @@ async function loadContext() {
   } catch { journalMountUid.value = '' }
 }
 async function saveText() {
-  const text = draft.value.trim(); if (!text || busy.value) return
-  busy.value = true; status.value = ''
+  const text = draft.value.trim(); if (!text || busy.value) return; busy.value = true; status.value = ''
   try {
     if (props.entry === 'journal') { await assetryClient.createNote({ mountUid: journalMountUid.value || undefined, title: '', body: text, journalToday: true }); status.value = '已追加到今日日记' }
     else { const first = text.split('\n').find((l) => l.trim())?.trim() ?? '快捷记录'; await assetryClient.createNote({ title: first.slice(0, 40), body: text, journalToday: false }); status.value = '已保存到收藏夹' }
@@ -37,15 +29,10 @@ async function saveText() {
   } catch (err) { status.value = err instanceof Error ? err.message : '保存失败，请重试' }
   finally { busy.value = false }
 }
-function onKeydown(ev: KeyboardEvent) {
-  if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') return void saveText()
-  if (ev.key === 'Enter' && props.entry === 'journal' && !ev.shiftKey) { ev.preventDefault(); void saveText() }
-}
+function onKeydown(ev: KeyboardEvent) { if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') return void saveText(); if (ev.key === 'Enter' && props.entry === 'journal' && !ev.shiftKey) { ev.preventDefault(); void saveText() } }
 async function runSearch() {
-  const q = query.value.trim(); if (!q) { results.value = []; return }
-  searching.value = true
-  try { const resp = await assetryClient.search({ query: q, scope: 'all', limit: 12 }); results.value = resp.groups; if (!resp.groups.length) status.value = `没有找到「${q}」相关条目` }
-  catch { results.value = []; status.value = '搜索失败，请稍后再试' }
+  const q = query.value.trim(); if (!q) { results.value = []; return }; searching.value = true
+  try { const resp = await assetryClient.search({ query: q, scope: 'all', limit: 12 }); results.value = resp.groups; if (!resp.groups.length) status.value = `没有找到「${q}」相关条目` } catch { results.value = []; status.value = '搜索失败，请稍后再试' }
   finally { searching.value = false }
 }
 watch(query, () => { window.clearTimeout(searchTimer); searchTimer = window.setTimeout(() => void runSearch(), 180) })
@@ -59,8 +46,7 @@ onBeforeUnmount(() => { window.removeEventListener('assetry:mini-visibility', on
   <main class="mini-shell">
     <header class="mini-head"><h1>{{ title }}</h1><span class="mini-hint">⌘↵ 保存 · Esc 关闭</span></header>
     <template v-if="entry === 'search'">
-      <input v-model="query" class="mini-search" type="search" placeholder="搜索标题、标签或图中文字…" autofocus />
-      <p v-if="searching" class="mini-status">搜索中…</p>
+      <input v-model="query" class="mini-search" type="search" placeholder="搜索标题、标签或图中文字…" autofocus /><p v-if="searching" class="mini-status">搜索中…</p>
       <ol v-else-if="results.length" class="mini-results">
         <li v-for="g in results" :key="g.cover.id">
           <img v-if="g.cover.thumbUrl" :src="g.cover.thumbUrl" :alt="g.displayTitle || g.cover.title" draggable="false" /><span v-else class="mini-thumb-fallback">{{ (g.cover.ext || g.cover.kind || 'FILE').replace('.', '').toUpperCase() }}</span>

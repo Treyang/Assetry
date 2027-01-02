@@ -12,7 +12,6 @@ import (
 	"strings"
 )
 
-// 主线程只解析版本。文件校验与复制在门面调用方执行，不把快照仓库路径交给外部程序。
 type displayFile struct {
 	loc     libfs.LibraryLocation
 	version model.AssetVersion
@@ -34,12 +33,9 @@ func displaySource(st *core.LibraryStore, id string) (displayFile, error) {
 		return displayFile{}, errors.New("快照扩展名无效")
 	}
 	base := strings.TrimSuffix(filepath.Base(item.RelativePath), filepath.Ext(item.RelativePath))
-	if libfs.ValidateMountEntryName(base) != nil || len(base) > 190 {
-		base = "资产"
-	}
+	when(libfs.ValidateMountEntryName(base) != nil || len(base) > 190, func() { base = "资产" })
 	return displayFile{*st.CurrentLocation, v, fmt.Sprintf("%s-V%d%s", base, v.VersionNum, ext), item.Kind}, nil
 }
-
 func (s *Service) withDisplayFiles(ctx context.Context, ids []string, send func([]string, model.AssetKind) error) (err error) {
 	sources, err := callStore(s, ctx, func(st *core.LibraryStore) ([]displayFile, error) {
 		out := make([]displayFile, 0, len(ids))
@@ -60,9 +56,7 @@ func (s *Service) withDisplayFiles(ctx context.Context, ids []string, send func(
 		return err
 	}
 	defer func() {
-		if err != nil {
-			err = errors.Join(err, os.RemoveAll(dir))
-		}
+		when(err != nil, func() { err = errors.Join(err, os.RemoveAll(dir)) })
 	}()
 	paths := make([]string, len(ids))
 	for i, src := range sources {
@@ -82,7 +76,6 @@ func (s *Service) withDisplayFiles(ctx context.Context, ids []string, send func(
 			return e
 		}
 	}
-	// 提交系统动作时不能因调用方取消提前回收正在交接的副本。
 	return s.withStore(context.Background(), func(st *core.LibraryStore) error {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
@@ -103,8 +96,6 @@ func (s *Service) withDisplayFiles(ctx context.Context, ids []string, send func(
 		return nil
 	})
 }
-
-// IsDisplayCopy 供主窗拒收本次会话交付的副本，包括拖动结束后才送达的落点。
 func (s *Service) IsDisplayCopy(path string) bool {
 	path = filepath.Clean(path)
 	for _, dir := range s.displayDirs {
@@ -114,8 +105,6 @@ func (s *Service) IsDisplayCopy(path string) bool {
 	}
 	return false
 }
-
-// 剪贴板与拖动目标可能延迟读取，交付成功的临时文件保留到应用退出。
 func (s *Service) CleanupDisplayFiles() error {
 	var errs []error
 	for _, dir := range s.displayDirs {

@@ -1,5 +1,4 @@
 import type { TreeItem } from '../utils/assetTree.ts'
-
 export function treeSamples(): TreeItem[] {
   const branch = (id:string, name:string, parent=''): TreeItem => ({ id, parent, name, kind:'branch' })
   const rows: TreeItem[] = [
@@ -23,12 +22,9 @@ export function treeSamples(): TreeItem[] {
       ] },
     { id:'archive', parent:'practice', kind:'note', name:'离线归档清单', offline:true, source:'移动硬盘 / 归档清单.md',
       versions:[{date:'2026-10-09',note:'快照保存在离线卷',body:''}] },
-  ]
-  const names=['松针','浅滩','珊瑚','暮色','青瓷','雨林','秋叶','灰岩']
-  const hues=[92,191,9,258,164,135,38,215]
+  ]; const names=['松针','浅滩','珊瑚','暮色','青瓷','雨林','秋叶','灰岩']; const hues=[92,191,9,258,164,135,38,215]
   for(let i=0;i<320;i++){
-    const j=i%8, k=Math.floor(i/8)
-    const colors=[20,35,58,78,92].map((l,n)=>'hsl('+((hues[j]+k+n*4)%360)+' '+(32+(k*7)%34)+'% '+l+'%)')
+    const j=i%8, k=Math.floor(i/8); const colors=[20,35,58,78,92].map((l,n)=>'hsl('+((hues[j]+k+n*4)%360)+' '+(32+(k*7)%34)+'% '+l+'%)')
     rows.push({id:'color'+i,parent:'design',kind:'palette',name:names[j]+' '+String(k+1).padStart(2,'0'),
       source:'色阶练习 · 示例',versions:[{date:'2026-12-18',note:'五级明度',body:colors.join('\n')}]})
   }

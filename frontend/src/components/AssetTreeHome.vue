@@ -6,42 +6,22 @@ import { useItemDragOut } from '../composables/useItemDragOut'
 import { branchAssets, treeItem, treeSeason, type TreeItem } from '../utils/assetTree'
 import AssetTreeCanvas from './AssetTreeCanvas.vue'
 import IconSvg from './IconSvg.vue'
-
 const props = defineProps<{ refreshKey?: string | number; selectedItemId?: string | null; libraryReadOnly?: boolean }>()
 const emit = defineEmits<{ 'select-asset': [itemId: string]; 'open-asset': [itemId: string]; 'quick-look': [itemId: string]; 'show-all': []; 'clear-selection': []; toast: [message: string] }>()
 const rawNodes = ref<AssetTreeNodeDTO[]>([]), loading = ref(false), editing = ref(false), branchDraft = ref(''), branchFormOpen = ref(false)
 const persistedOpened = new Set<string>(), opened = ref<Set<string>>(new Set(persistedOpened)), selectedNodeId = ref(''), season = ref(treeSeason(new Date()))
-const treeRows = computed<TreeItem[]>(() => rawNodes.value.map(treeItem))
-const gallery = ref<string | null>(null)
-const cards = computed(() => gallery.value === null ? [] : branchAssets(rawNodes.value, gallery.value))
-const back = ref<HTMLButtonElement>()
-const canvas = ref<InstanceType<typeof AssetTreeCanvas>>()
-const { onDragPointerDown } = useItemDragOut({ displayed: () => true, onError: message => emit('toast', message) })
-let camera: ReturnType<InstanceType<typeof AssetTreeCanvas>['snapshot']> | undefined
-async function showGallery(parent: string) {
-  camera = canvas.value?.snapshot()
-  gallery.value = parent
-  await nextTick()
-  back.value?.focus()
-}
+const treeRows = computed<TreeItem[]>(() => rawNodes.value.map(treeItem)); const gallery = ref<string | null>(null)
+const cards = computed(() => gallery.value === null ? [] : branchAssets(rawNodes.value, gallery.value)); const back = ref<HTMLButtonElement>(); const canvas = ref<InstanceType<typeof AssetTreeCanvas>>()
+const { onDragPointerDown } = useItemDragOut({ displayed: () => true, onError: message => emit('toast', message) }); let camera: ReturnType<InstanceType<typeof AssetTreeCanvas>['snapshot']> | undefined
+async function showGallery(parent: string) { camera = canvas.value?.snapshot(); gallery.value = parent; await nextTick(); back.value?.focus() }
 async function closeGallery() {
-  const id = '~' + gallery.value
-  gallery.value = null
-  await nextTick()
-  canvas.value?.$el.querySelector('[data-id="' + CSS.escape(id) + '"]')?.focus({ preventScroll: true })
+  const id = '~' + gallery.value; gallery.value = null; await nextTick(); canvas.value?.$el.querySelector('[data-id="' + CSS.escape(id) + '"]')?.focus({ preventScroll: true })
   if (camera) canvas.value?.restore(camera)
 }
-function quickLook(item: TreeItem) {
-  const id = rawNodes.value.find(n => n.id === item.id)?.itemId
-  if (id) emit('quick-look', id)
-}
-function onDragAsset(event: PointerEvent, item: TreeItem) {
-  const id = rawNodes.value.find(n => n.id === item.id)?.itemId
-  if (id) onDragPointerDown(event, { itemId: id, allowButton: true })
-}
+function quickLook(item: TreeItem) { const id = rawNodes.value.find(n => n.id === item.id)?.itemId; if (id) emit('quick-look', id) }
+function onDragAsset(event: PointerEvent, item: TreeItem) { const id = rawNodes.value.find(n => n.id === item.id)?.itemId; if (id) onDragPointerDown(event, { itemId: id, allowButton: true }) }
 const hasCuratedAssets = computed(() => rawNodes.value.some((n) => n.nodeKind === 'asset' && (n.versions?.length ?? 0) > 0))
-const syncSelected = (id?: string | null) => { selectedNodeId.value = (id ? rawNodes.value.find((n) => n.itemId === id)?.id : '') ?? '' }
-let request = 0
+const syncSelected = (id?: string | null) => { selectedNodeId.value = (id ? rawNodes.value.find((n) => n.itemId === id)?.id : '') ?? '' }; let request = 0
 async function loadTree() {
   const seq = ++request
   if (!isDesktopConnected()) { rawNodes.value = []; return }
@@ -49,26 +29,20 @@ async function loadTree() {
   try {
     const result = await assetryClient.getAssetTree()
     if (seq !== request) return
-    rawNodes.value = result.nodes ?? []
-    syncSelected(props.selectedItemId)
+    rawNodes.value = result.nodes ?? []; syncSelected(props.selectedItemId)
     if (props.selectedItemId && !selectedNodeId.value) emit('clear-selection')
     if (gallery.value !== null && !cards.value.length) await closeGallery()
   } catch (e) {
     if (seq === request) emit('toast', e instanceof Error ? e.message : '读取资产树失败')
-  } finally {
-    if (seq === request) loading.value = false
-  }
+  } finally { if (seq === request) loading.value = false }
 }
-onMounted(() => { void loadTree() })
-watch(() => props.refreshKey, () => { void loadTree() })
-watch(() => props.selectedItemId, syncSelected)
+onMounted(() => { void loadTree() }); watch(() => props.refreshKey, () => { void loadTree() }); watch(() => props.selectedItemId, syncSelected)
 function onToggle(id: string) { const next = new Set(opened.value); if (next.has(id)) { next.delete(id); persistedOpened.delete(id) } else { next.add(id); persistedOpened.add(id) }; opened.value = next }
 const onPick = (item: TreeItem) => { selectedNodeId.value = item.id; const id = rawNodes.value.find((n) => n.id === item.id)?.itemId; if (id) emit('select-asset', id) }
 const onPreview = (item: TreeItem) => { const id = rawNodes.value.find((n) => n.id === item.id)?.itemId; if (id) emit('open-asset', id) }
 async function onMove(id: string, parent: string, before: string) {
   if (props.libraryReadOnly) return
-  try { await assetryClient.moveTreeNode({ id, targetParentId: parent, beforeId: before }); await loadTree() }
-  catch (e) { emit('toast', e instanceof Error ? e.message : '调整顺序失败') }
+  try { await assetryClient.moveTreeNode({ id, targetParentId: parent, beforeId: before }); await loadTree() } catch (e) { emit('toast', e instanceof Error ? e.message : '调整顺序失败') }
 }
 async function createBranch() {
   const name = branchDraft.value.trim(); if (!name || props.libraryReadOnly) return
@@ -83,24 +57,18 @@ async function createBranch() {
       <button v-if="!libraryReadOnly" type="button" class="btn btn-subtle tool-btn" @click="branchFormOpen = !branchFormOpen"><IconSvg name="plus" :size="14" />分支</button>
       <button v-if="!libraryReadOnly" type="button" class="btn btn-subtle tool-btn" :class="{ 'is-active': editing }" :aria-pressed="editing" @click="editing = !editing">{{ editing ? '完成编排' : '编排' }}</button>
       <form v-if="branchFormOpen && !libraryReadOnly" class="branch-popover" @submit.prevent="createBranch">
-        <input v-model="branchDraft" class="branch-input" placeholder="新分支名称" aria-label="新分支名称" autofocus />
-        <button type="submit" class="btn btn-primary tool-btn" :disabled="!branchDraft.trim()">创建</button>
+        <input v-model="branchDraft" class="branch-input" placeholder="新分支名称" aria-label="新分支名称" autofocus /><button type="submit" class="btn btn-primary tool-btn" :disabled="!branchDraft.trim()">创建</button>
       </form>
     </div>
     <AssetTreeCanvas ref="canvas" :class="{ concealed: gallery !== null }" :inert="gallery !== null" v-if="hasCuratedAssets" :season="season" :rows="treeRows" :editing="editing" :selected="selectedNodeId" :opened="opened" @pick="onPick" @preview="onPreview" @toggle="onToggle" @gallery="showGallery" @quick-look="quickLook" @drag-asset="onDragAsset" @move="onMove" @blank="selectedNodeId = ''" />
     <div v-else class="tree-empty"><div class="tree-empty-card">
       <IconSvg name="tree" :size="28" /><h2>还没有精选资产</h2>
-      <p>{{ loading ? '正在读取资产树…' : '挂载和扫描不会自动上树。去资料里选中想反复使用的内容，点「标为精选」就会长到这里。' }}</p>
-      <div class="tree-empty-actions"><button type="button" class="btn btn-primary" @click="emit('show-all')">去资料中选择</button></div>
+      <p>{{ loading ? '正在读取资产树…' : '挂载和扫描不会自动上树。去资料里选中想反复使用的内容，点「标为精选」就会长到这里。' }}</p><div class="tree-empty-actions"><button type="button" class="btn btn-primary" @click="emit('show-all')">去资料中选择</button></div>
     </div></div>
     <section v-if="gallery !== null" class="branch-gallery" aria-label="分支画廊" @keydown.esc.stop.prevent="closeGallery">
       <button ref="back" class="btn btn-subtle tool-btn" @click="closeGallery"><IconSvg name="tree" :size="16" />返回资产树</button>
       <div class="branch-cards scroller">
-        <button v-for="card in cards" :key="card.id" class="branch-card" :aria-label="card.name" :aria-pressed="selectedNodeId === card.id"
-          @click="emit('select-asset', card.itemId)" @dblclick="emit('open-asset', card.itemId)"
-          @keydown.enter.stop.prevent="!$event.repeat && emit('open-asset', card.itemId)"
-          @keydown.space.stop.prevent="!$event.repeat && emit('quick-look', card.itemId)"
-          @dragstart.prevent @pointerdown="onDragPointerDown($event, { itemId: card.itemId, allowButton: true })">
+        <button v-for="card in cards" :key="card.id" class="branch-card" :aria-label="card.name" :aria-pressed="selectedNodeId === card.id" @click="emit('select-asset', card.itemId)" @dblclick="emit('open-asset', card.itemId)" @keydown.enter.stop.prevent="!$event.repeat && emit('open-asset', card.itemId)" @keydown.space.stop.prevent="!$event.repeat && emit('quick-look', card.itemId)" @dragstart.prevent @pointerdown="onDragPointerDown($event, { itemId: card.itemId, allowButton: true })">
           <img v-if="card.version?.mediaUrl" :key="card.version.snapshotSha" :src="card.version.mediaUrl" draggable="false" loading="lazy" :alt="card.name + ' · 无法预览此快照'" />
           <span v-else>{{ card.name }}<br>{{ card.version ? 'V' + card.version.versionNum : '展示版缺失' }}</span>
         </button>

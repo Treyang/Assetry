@@ -357,10 +357,9 @@ func (s *LibraryStore) writeItemVisual(id string, info VisualInfo) error {
 	s.syncGroupedCacheItem(idx)
 	return nil
 }
-func (s *LibraryStore) NextVisualBackfillJob() (VisualJob, bool, error) {
-	if err := s.checkThumbQueueWritable("领取视觉补齐任务"); err != nil {
-		return VisualJob{}, false, err
-	}
+func (s *LibraryStore) NextVisualBackfillJob() (_ VisualJob, _ bool, err error) {
+	defer catchErr(&err)
+	check(s.checkThumbQueueWritable("领取视觉补齐任务"))
 	if s.db == nil {
 		return VisualJob{}, false, fmt.Errorf("数据库连接未建立，无法领取视觉补齐任务")
 	}
@@ -370,9 +369,7 @@ func (s *LibraryStore) NextVisualBackfillJob() (VisualJob, bool, error) {
 		return VisualJob{}, false, nil
 	}
 	rows, err := s.db.Query(ctx, `SELECT i.id FROM items i LEFT JOIN item_visual v ON v.item_id = i.id WHERE i.deleted_at IS NULL AND i.thumb_status = ? AND v.item_id IS NULL ORDER BY i.created_at ASC, i.id ASC LIMIT 64`, string(model.OCRStatusReady))
-	if err != nil {
-		return VisualJob{}, false, fmt.Errorf("查询待补齐视觉派生的条目失败: %w", err)
-	}
+	checkf(err, "查询待补齐视觉派生的条目失败")
 	if s.visualInflight == nil {
 		s.visualInflight = map[string]bool{}
 	}

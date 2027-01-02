@@ -167,12 +167,12 @@ func BenchmarkSearchPage(b *testing.B) {
 	ctx := context.Background()
 
 	// 先建好完整结果缓存，翻页基准测的才是缓存命中后的切片 DTO 构建。
-	if _, err := svc.Search(ctx, SearchRequest{Scope: "assets", Limit: 300, Offset: 0}); err != nil {
+	if _, err := svc.Search(ctx, SearchRequest{Scope: "all", Limit: 300, Offset: 0}); err != nil {
 		b.Fatalf("预热首页失败: %v", err)
 	}
 	b.Run("FirstPage_N10000_CachedEntry", func(b *testing.B) {
 		b.ReportAllocs()
-		req := SearchRequest{Scope: "assets", Limit: 300, Offset: 0}
+		req := SearchRequest{Scope: "all", Limit: 300, Offset: 0}
 		for i := 0; i < b.N; i++ {
 			resp, err := svc.Search(ctx, req)
 			if err != nil || len(resp.Groups) != 300 {
@@ -182,7 +182,7 @@ func BenchmarkSearchPage(b *testing.B) {
 	})
 	b.Run("CachedNextPage_N10000", func(b *testing.B) {
 		b.ReportAllocs()
-		req := SearchRequest{Scope: "assets", Limit: 300, Offset: 300}
+		req := SearchRequest{Scope: "all", Limit: 300, Offset: 300}
 		for i := 0; i < b.N; i++ {
 			resp, err := svc.Search(ctx, req)
 			if err != nil || len(resp.Groups) == 0 || resp.NextOffset != 600 {

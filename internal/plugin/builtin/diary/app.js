@@ -1,34 +1,22 @@
 'use strict';
 (function () {
   var API = '/__diary', SVG_NS = 'http://www.w3.org/2000/svg', FULL = '\u3000\u3000';
-  var WEEK = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
-  var WEEK_SHORT = ['一', '二', '三', '四', '五', '六', '日'];
-  var LABEL_RE = /^【[^】]*】\s*$/, IMG_RE = /^!\[\[.*\]\]$/, CARD_SECTION_RE = /^##\s*卡片\s*$/;
+  var WEEK = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日']; var WEEK_SHORT = ['一', '二', '三', '四', '五', '六', '日']; var LABEL_RE = /^【[^】]*】\s*$/, IMG_RE = /^!\[\[.*\]\]$/, CARD_SECTION_RE = /^##\s*卡片\s*$/;
   var IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif|heic|heif|tiff?)$/i;
   var IMAGE_MIME_EXT = {
     'image/png': '.png', 'image/jpeg': '.jpg', 'image/jpg': '.jpg', 'image/gif': '.gif',
     'image/webp': '.webp', 'image/svg+xml': '.svg', 'image/bmp': '.bmp', 'image/avif': '.avif',
     'image/heic': '.heic', 'image/heif': '.heif', 'image/tiff': '.tiff'
   };
-  var LS = {
-    statsView: 'assetry-diary.stats.view', statsScope: 'assetry-diary.stats.scope'
-  };
-  var lsGet = function (k, d) { try { var v = window.localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } };
-  var lsSet = function (k, v) { try { window.localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
-  var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
-  var dateStr = function (y, m, d) { return y + '-' + pad2(m) + '-' + pad2(d); };
-  var ymd = function (dt) { return dateStr(dt.getFullYear(), dt.getMonth() + 1, dt.getDate()); };
-  var parseDate = function (s) { var p = String(s).split('-').map(Number); return { y: p[0], m: p[1], d: p[2] }; };
-  var weekdayOf = function (s) { var p = parseDate(s); return WEEK[(new Date(p.y, p.m - 1, p.d).getDay() + 6) % 7]; };
-  var daysInMonth = function (y, m) { return new Date(y, m, 0).getDate(); };
-  var firstWeekdayOffset = function (y, m) { return (new Date(y, m - 1, 1).getDay() + 6) % 7; };
+  var LS = { statsView: 'assetry-diary.stats.view', statsScope: 'assetry-diary.stats.scope' }; var lsGet = function (k, d) { try { var v = window.localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } };
+  var lsSet = function (k, v) { try { window.localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }; var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
+  var dateStr = function (y, m, d) { return y + '-' + pad2(m) + '-' + pad2(d); }; var ymd = function (dt) { return dateStr(dt.getFullYear(), dt.getMonth() + 1, dt.getDate()); };
+  var parseDate = function (s) { var p = String(s).split('-').map(Number); return { y: p[0], m: p[1], d: p[2] }; }; var weekdayOf = function (s) { var p = parseDate(s); return WEEK[(new Date(p.y, p.m - 1, p.d).getDay() + 6) % 7]; };
+  var daysInMonth = function (y, m) { return new Date(y, m, 0).getDate(); }; var firstWeekdayOffset = function (y, m) { return (new Date(y, m - 1, 1).getDay() + 6) % 7; };
   var addDays = function (s, delta) { var p = parseDate(s), dt = new Date(p.y, p.m - 1, p.d); dt.setDate(dt.getDate() + delta); return ymd(dt); };
   var mondayOf = function (s) { var p = parseDate(s), dt = new Date(p.y, p.m - 1, p.d); dt.setDate(dt.getDate() - ((dt.getDay() + 6) % 7)); return ymd(dt); };
-  var fmtNum = function (n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); };
-  var assetUrl = function (rel) { return API + '/asset?path=' + encodeURIComponent(rel); };
-  var isIMEComposing = function (ev) { return Boolean(ev && (ev.isComposing || ev.keyCode === 229)); };
-  var errMsg = function (e) { return String((e && e.message) || e); };
-
+  var fmtNum = function (n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }; var assetUrl = function (rel) { return API + '/asset?path=' + encodeURIComponent(rel); };
+  var isIMEComposing = function (ev) { return Boolean(ev && (ev.isComposing || ev.keyCode === 229)); }; var errMsg = function (e) { return String((e && e.message) || e); };
   function countChars(body) {
     return String(body || '').split('\n').reduce(function (n, line) {
       return LABEL_RE.test(line.trim()) ? n : n + line.replace(/[\s\u3000]/g, '').length;
@@ -65,27 +53,18 @@
     while ((m = re.exec(content)) !== null) {
       var before = content.slice(last, m.index).trim();
       if (before) parts.push({ type: 'text', text: before });
-      var w = parseInt(((m[1] || '').split('|')[1] || '').replace(/px$/i, ''), 10);
-      parts.push({ type: 'img', path: m[2], width: Number.isFinite(w) && w > 0 ? w : null });
-      last = m.index + m[0].length;
+      var w = parseInt(((m[1] || '').split('|')[1] || '').replace(/px$/i, ''), 10); parts.push({ type: 'img', path: m[2], width: Number.isFinite(w) && w > 0 ? w : null }); last = m.index + m[0].length;
     }
     var rest = content.slice(last).trim();
     if (rest) parts.push({ type: 'text', text: rest });
     return parts;
   }
   function withImageWidth(content, rel, width) {
-    return content.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, function (all, alt, src) {
-      if (src !== rel) return all;
-      var name = String(alt || '').split('|')[0].trim();
-      return '![' + (width ? name + '|' + width : name) + '](' + src + ')';
-    });
+    return content.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, function (all, alt, src) { if (src !== rel) return all; var name = String(alt || '').split('|')[0].trim(); return '![' + (width ? name + '|' + width : name) + '](' + src + ')'; });
   }
   function readFileBase64(file) {
     return new Promise(function (resolve, reject) {
-      var fr = new FileReader();
-      fr.onload = function () { var s = String(fr.result || ''), i = s.indexOf(','); resolve(i >= 0 ? s.slice(i + 1) : s); };
-      fr.onerror = function () { reject(new Error('读取文件失败')); };
-      fr.readAsDataURL(file);
+      var fr = new FileReader(); fr.onload = function () { var s = String(fr.result || ''), i = s.indexOf(','); resolve(i >= 0 ? s.slice(i + 1) : s); }; fr.onerror = function () { reject(new Error('读取文件失败')); }; fr.readAsDataURL(file);
     });
   }
   function isSupportedImageFile(file) {
@@ -106,23 +85,16 @@
     if (dt.types && Array.prototype.slice.call(dt.types).indexOf('Files') >= 0) return true;
     return Boolean(dt.items && Array.prototype.some.call(dt.items, function (it) { return it && it.kind === 'file'; }));
   }
-  function shouldClearDragHighlight(ev) {
-    return !(ev && ev.currentTarget && ev.relatedTarget && ev.currentTarget.contains && ev.currentTarget.contains(ev.relatedTarget));
-  }
+  function shouldClearDragHighlight(ev) { return !(ev && ev.currentTarget && ev.relatedTarget && ev.currentTarget.contains && ev.currentTarget.contains(ev.relatedTarget)); }
   function monthSum(days, y, m) {
     var sum = 0, cnt = 0, total = daysInMonth(y, m);
-    for (var d = 1; d <= total; d += 1) {
-      var rec = days[dateStr(y, m, d)];
-      if (rec && rec.chars > 0) { sum += rec.chars; cnt += 1; }
-    }
+    for (var d = 1; d <= total; d += 1) { var rec = days[dateStr(y, m, d)]; if (rec && rec.chars > 0) { sum += rec.chars; cnt += 1; } }
     return { sum: sum, cnt: cnt };
   }
   function computeStats(days) {
-    var dates = Object.keys(days).sort(), withContent = dates.filter(function (d) { return days[d].chars > 0; });
-    var chars = 0, streak = 0, run = 0, prev = null, best = null;
+    var dates = Object.keys(days).sort(), withContent = dates.filter(function (d) { return days[d].chars > 0; }); var chars = 0, streak = 0, run = 0, prev = null, best = null;
     withContent.forEach(function (d) {
-      chars += days[d].chars;
-      run = prev !== null && addDays(prev, 1) === d ? run + 1 : 1;
+      chars += days[d].chars; run = prev !== null && addDays(prev, 1) === d ? run + 1 : 1;
       if (run > streak) streak = run;
       prev = d;
       if (!best || days[d].chars > best.chars) best = { date: d, chars: days[d].chars };
@@ -132,15 +104,8 @@
   }
   function trendPoints(g, anchor, days) {
     var out = [], p = parseDate(anchor), i, ds, rec;
-    if (g === 'week') {
-      var start = mondayOf(anchor);
-      for (i = 0; i < 7; i += 1) { ds = addDays(start, i); rec = days[ds]; out.push({ label: WEEK_SHORT[i], value: rec ? rec.chars : 0, current: ds === anchor }); }
-      return out;
-    }
-    if (g === 'month') {
-      for (i = 1; i <= daysInMonth(p.y, p.m); i += 1) { ds = dateStr(p.y, p.m, i); rec = days[ds]; out.push({ label: i % 5 === 1 ? String(i) : '', value: rec ? rec.chars : 0, current: ds === anchor }); }
-      return out;
-    }
+    if (g === 'week') { var start = mondayOf(anchor); for (i = 0; i < 7; i += 1) { ds = addDays(start, i); rec = days[ds]; out.push({ label: WEEK_SHORT[i], value: rec ? rec.chars : 0, current: ds === anchor }); }; return out; }
+    if (g === 'month') { for (i = 1; i <= daysInMonth(p.y, p.m); i += 1) { ds = dateStr(p.y, p.m, i); rec = days[ds]; out.push({ label: i % 5 === 1 ? String(i) : '', value: rec ? rec.chars : 0, current: ds === anchor }); }; return out; }
     for (i = 1; i <= 12; i += 1) out.push({ label: String(i), value: monthSum(days, p.y, i).sum, current: i === p.m });
     return out;
   }
@@ -149,27 +114,17 @@
     if (!dates.length) return [];
     var first = parseDate(dates[0]), last = parseDate(dates[dates.length - 1]), months = (last.y - first.y) * 12 + (last.m - first.m) + 1, out = [];
     if (months > 24) {
-      for (var y = first.y; y <= last.y; y += 1) {
-        var sum = dates.reduce(function (s, dt) { return parseDate(dt).y === y ? s + days[dt].chars : s; }, 0);
-        out.push({ label: String(y).slice(2), value: sum, current: y === last.y });
-      }
+      for (var y = first.y; y <= last.y; y += 1) { var sum = dates.reduce(function (s, dt) { return parseDate(dt).y === y ? s + days[dt].chars : s; }, 0); out.push({ label: String(y).slice(2), value: sum, current: y === last.y }); }
       return out;
     }
-    for (var i = 0, cy = first.y, cm = first.m; i < months; i += 1) {
-      out.push({ label: cm === 1 || i === 0 ? cy + '/' + cm : String(cm), value: monthSum(days, cy, cm).sum, current: false });
-      if (++cm > 12) { cm = 1; cy += 1; }
-    }
+    for (var i = 0, cy = first.y, cm = first.m; i < months; i += 1) { out.push({ label: cm === 1 || i === 0 ? cy + '/' + cm : String(cm), value: monthSum(days, cy, cm).sum, current: false }); if (++cm > 12) { cm = 1; cy += 1; } }
     return out;
   }
   function heatGrid(scope, anchor, days) {
     var map = days || {}, cells = [], p = parseDate(anchor), list = [], i;
     if (scope === 'all') {
-      var written = Object.keys(map).filter(function (dt) { return (map[dt].chars || 0) > 0; }).sort();
-      var a = parseDate(written.length ? written[0] : anchor), z = p, y = a.y, m = a.m;
-      while (y < z.y || (y === z.y && m <= z.m)) {
-        cells.push({ label: y + ' 年 ' + m + ' 月', value: monthSum(map, y, m).sum });
-        if (++m > 12) { m = 1; y += 1; }
-      }
+      var written = Object.keys(map).filter(function (dt) { return (map[dt].chars || 0) > 0; }).sort(); var a = parseDate(written.length ? written[0] : anchor), z = p, y = a.y, m = a.m;
+      while (y < z.y || (y === z.y && m <= z.m)) { cells.push({ label: y + ' 年 ' + m + ' 月', value: monthSum(map, y, m).sum }); if (++m > 12) { m = 1; y += 1; } }
       return { cells: cells, unit: 'month' };
     }
     if (scope === 'week') { var st = mondayOf(anchor); for (i = 0; i < 7; i += 1) list.push(addDays(st, i)); }
@@ -196,9 +151,7 @@
       else if (k.indexOf('on') === 0 && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
       else node.setAttribute(k, v === true ? '' : String(v));
     });
-    if (Array.isArray(children)) children.forEach(function (ch) {
-      if (ch !== null && ch !== undefined && ch !== false) node.appendChild(typeof ch === 'string' || typeof ch === 'number' ? document.createTextNode(String(ch)) : ch);
-    });
+    if (Array.isArray(children)) children.forEach(function (ch) { if (ch !== null && ch !== undefined && ch !== false) node.appendChild(typeof ch === 'string' || typeof ch === 'number' ? document.createTextNode(String(ch)) : ch); });
     return node;
   }
   function svgEl(tag, attrs, children) {
@@ -222,16 +175,10 @@
   }
   function api(path, init) {
     return fetch(API + path, Object.assign({ credentials: 'same-origin' }, init || {})).then(function (res) {
-      return res.json().catch(function () { return { ok: false, error: '响应不是 JSON' }; }).then(function (data) {
-        if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
-        return data;
-      });
+      return res.json().catch(function () { return { ok: false, error: '响应不是 JSON' }; }).then(function (data) { if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status)); return data; });
     });
   }
-  function apiJson(path, method, payload) {
-    return api(path, { method: method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
-  }
-
+  function apiJson(path, method, payload) { return api(path, { method: method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }); }
   var rootEl = document.getElementById('diary-app');
   var state = {
     granularity: 'week', anchor: null, today: null, range: null, statsRange: null, date: null, body: '',
@@ -242,23 +189,12 @@
     tagPop: null, tagPos: null, tagPool: [], cardError: null, weather: '', weatherEdit: false, weatherDraft: '',
     dropCard: null, todoItems: [], todoDraft: '', todoError: null, todoAdding: false, editingTodo: null, editText: '', deferHint: null
   };
-  var cardSeq = 0, dirty = false, cardDirty = false, saveTimer = null, cardTimer = null, deferTimer = null;
-  var weatherSkip = false, isRendering = false, isCardComposing = false, isRawComposing = false;
-  var cardSaveDeferred = false, rawSaveDeferred = false, lastHtml5DropAt = 0, pendingSideRender = false;
-  var currentSideEl = null, errorNode = null, weatherSlotEl = null, statusNode = null, meterNode = null;
+  var cardSeq = 0, dirty = false, cardDirty = false, saveTimer = null, cardTimer = null, deferTimer = null; var weatherSkip = false, isRendering = false, isCardComposing = false, isRawComposing = false;
+  var cardSaveDeferred = false, rawSaveDeferred = false, lastHtml5DropAt = 0, pendingSideRender = false; var currentSideEl = null, errorNode = null, weatherSlotEl = null, statusNode = null, meterNode = null;
   var cardInputEl = null, rawInputEl = null, todoDraftEl = null, todoEditEl = null, weatherInputRef = null;
-
-  function updateStatusDOM() {
-    if (!statusNode) return;
-    statusNode.className = 'dd-status' + (state.status.kind === 'dirty' ? ' is-dirty' : state.status.kind === 'error' ? ' is-error' : '');
-    statusNode.textContent = state.status.text;
-  }
+  function updateStatusDOM() { if (!statusNode) return; statusNode.className = 'dd-status' + (state.status.kind === 'dirty' ? ' is-dirty' : state.status.kind === 'error' ? ' is-error' : ''); statusNode.textContent = state.status.text; }
   function setStatus(kind, text) { state.status = { kind: kind, text: text }; updateStatusDOM(); }
-  function updateErrorDOM() {
-    if (!errorNode) return;
-    var msg = state.cardError ? ('保存失败：' + state.cardError + '（内容还在，可稍后再试）') : (state.error || '');
-    errorNode.textContent = msg; errorNode.hidden = !msg;
-  }
+  function updateErrorDOM() { if (!errorNode) return; var msg = state.cardError ? ('保存失败：' + state.cardError + '（内容还在，可稍后再试）') : (state.error || ''); errorNode.textContent = msg; errorNode.hidden = !msg; }
   function showError() { if (errorNode && state.anchor) updateErrorDOM(); else render(); }
   function isSideInputFocused() {
     if (!state.todoAdding && state.editingTodo === null) return false;
@@ -273,20 +209,11 @@
   }
   function applyEntry(r) {
     var text = String((r && r.body) || ''), sp = splitLegacy(text);
-    state.cards = (sp.hasCards && Array.isArray(r.cards) ? r.cards : []).map(function (c) {
-      return { id: 'c' + (++cardSeq), content: String((c && c.content) || ''), tags: Array.isArray(c && c.tags) ? c.tags.slice() : [] };
-    });
-    state.legacyText = sp.legacy; state.body = text; state.rawMode = false;
-    state.editingCard = null; state.cardDraft = null; state.tagPop = null; state.weatherEdit = false;
-    state.weather = String((r && r.weather) || '');
-    cardDirty = dirty = isCardComposing = isRawComposing = cardSaveDeferred = rawSaveDeferred = pendingSideRender = false;
+    state.cards = (sp.hasCards && Array.isArray(r.cards) ? r.cards : []).map(function (c) { return { id: 'c' + (++cardSeq), content: String((c && c.content) || ''), tags: Array.isArray(c && c.tags) ? c.tags.slice() : [] }; });
+    state.legacyText = sp.legacy; state.body = text; state.rawMode = false; state.editingCard = null; state.cardDraft = null; state.tagPop = null; state.weatherEdit = false;
+    state.weather = String((r && r.weather) || ''); cardDirty = dirty = isCardComposing = isRawComposing = cardSaveDeferred = rawSaveDeferred = pendingSideRender = false;
   }
-  function updateRangeDay(d, chars, mtime) {
-    if (state.range && d >= state.range.start && d <= state.range.end) {
-      if (chars > 0) state.range.days[d] = { date: d, chars: chars, mtime: mtime };
-      else delete state.range.days[d];
-    }
-  }
+  function updateRangeDay(d, chars, mtime) { if (state.range && d >= state.range.start && d <= state.range.end) { if (chars > 0) state.range.days[d] = { date: d, chars: chars, mtime: mtime }; else delete state.range.days[d]; } }
   function saveRaw(normalizeNow) {
     if (!dirty || !state.date) return Promise.resolve();
     var d = state.date, text = normalizeNow ? normalizeIndent(state.body) : state.body;
@@ -296,9 +223,7 @@
       if (state.date === d) { if (!dirty) setStatus('saved', '已保存 ' + r.savedAt); state.error = null; updateErrorDOM(); }
       updateRangeDay(d, r.chars, r.mtime);
       return loadRange(state.granularity, state.anchor || d).then(loadStatsRange);
-    }).catch(function (e) {
-      if (state.date === d) { dirty = true; setStatus('error', '保存失败'); state.error = errMsg(e); showError(); }
-    });
+    }).catch(function (e) { if (state.date === d) { dirty = true; setStatus('error', '保存失败'); state.error = errMsg(e); showError(); } });
   }
   // 自动保存与切日共用同一写入队列，等待在途写入后再读取下一天。
   var pendingSave = null;
@@ -311,12 +236,11 @@
   function scheduleRawSave() {
     dirty = true; setStatus('dirty', '未保存…');
     if (saveTimer !== null) window.clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(function () { saveTimer = null; if (isRawComposing) { rawSaveDeferred = true; return; } persist(); }, 900);
+    saveTimer = window.setTimeout(function () { saveTimer = null; if (isRawComposing) { rawSaveDeferred = true; return; }; persist(); }, 900);
   }
   function saveCards() {
     if (!cardDirty || !state.date) return Promise.resolve();
-    var d = state.date, payload = state.cards.map(function (c) { return { content: c.content, tags: c.tags.slice() }; });
-    cardDirty = false; setStatus('saving', '保存中…');
+    var d = state.date, payload = state.cards.map(function (c) { return { content: c.content, tags: c.tags.slice() }; }); cardDirty = false; setStatus('saving', '保存中…');
     return apiJson('/cards', 'PUT', { date: d, cards: payload }).then(function () {
       if (state.date === d) { if (!cardDirty) setStatus('saved', '已保存'); state.cardError = null; updateErrorDOM(); }
       return api('/entry?date=' + d);
@@ -324,14 +248,12 @@
       updateRangeDay(d, r.chars || 0, r.mtime);
       if (state.date === d) state.legacyText = splitLegacy(r.body).legacy;
       return loadRange(state.granularity, state.anchor || d).then(loadStatsRange);
-    }).catch(function (e) {
-      if (state.date === d) { cardDirty = true; setStatus('error', '保存失败'); state.cardError = errMsg(e); showError(); }
-    });
+    }).catch(function (e) { if (state.date === d) { cardDirty = true; setStatus('error', '保存失败'); state.cardError = errMsg(e); showError(); } });
   }
   function scheduleCardSave() {
     cardDirty = true; setStatus('dirty', '未保存…');
     if (cardTimer !== null) window.clearTimeout(cardTimer);
-    cardTimer = window.setTimeout(function () { cardTimer = null; if (isCardComposing) { cardSaveDeferred = true; return; } persist(); }, 900);
+    cardTimer = window.setTimeout(function () { cardTimer = null; if (isCardComposing) { cardSaveDeferred = true; return; }; persist(); }, 900);
   }
   function flush() {
     if (saveTimer !== null) { window.clearTimeout(saveTimer); saveTimer = null; }
@@ -347,9 +269,7 @@
   }
   function loadStatsRange() {
     if (state.panel !== 'stats' || !state.ready || !state.anchor || state.statsScope === state.granularity) return Promise.resolve();
-    if (state.statsScope !== 'all') {
-      return api('/range?granularity=' + state.statsScope + '&anchor=' + state.anchor).then(function (r) { state.statsRange = r; renderSide(false); }).catch(function () {});
-    }
+    if (state.statsScope !== 'all') { return api('/range?granularity=' + state.statsScope + '&anchor=' + state.anchor).then(function (r) { state.statsRange = r; renderSide(false); }).catch(function () {}); }
     var base = state.today || state.anchor, y0 = base ? parseDate(base).y : new Date().getFullYear(), merged = {}, empty = 0;
     function step(y) {
       if (y < 2000 || empty >= 3) { state.statsRange = { days: merged, stats: computeStats(merged) }; renderSide(false); return Promise.resolve(); }
@@ -366,14 +286,9 @@
     return api('/todo?date=' + d).then(function (r) {
       if (state.date !== d) return;
       state.todoItems = Array.isArray(r.items) ? r.items : []; state.todoError = null; renderSide(false);
-    }).catch(function (e) {
-      if (state.date !== d) return;
-      state.todoItems = []; state.todoError = errMsg(e); renderSide(false);
-    });
+    }).catch(function (e) { if (state.date !== d) return; state.todoItems = []; state.todoError = errMsg(e); renderSide(false); });
   }
-  function todoPost(path, payload, d) {
-    return apiJson(path, 'POST', payload).then(function () { return reloadTodo(d); }).catch(function (e) { state.todoError = errMsg(e); renderSide(false); });
-  }
+  function todoPost(path, payload, d) { return apiJson(path, 'POST', payload).then(function () { return reloadTodo(d); }).catch(function (e) { state.todoError = errMsg(e); renderSide(false); }); }
   function openDate(d) {
     var seq = ++dateSeq;
     if (d === state.date) return Promise.resolve();
@@ -381,48 +296,27 @@
       if (seq !== dateSeq || dirty || cardDirty || pendingSave) return;
       return api('/entry?date=' + d).then(function (r) {
         if (seq !== dateSeq || dirty || cardDirty || pendingSave) return;
-        state.date = d; state.editingTodo = null; state.todoAdding = false; state.deferHint = null;
-        state.todoItems = []; state.todoError = null;
-        state.status = { kind: 'idle', text: '' }; state.cardError = null;
+        state.date = d; state.editingTodo = null; state.todoAdding = false; state.deferHint = null; state.todoItems = []; state.todoError = null; state.status = { kind: 'idle', text: '' }; state.cardError = null;
         applyEntry(r); state.error = null; render(); return reloadTodo(d);
       });
     }).catch(function (e) { state.error = errMsg(e); showError(); });
   }
-  function dropEmpty(list, id) {
-    var cur = list.find(function (c) { return c.id === id; });
-    return cur && !cur.content.trim() && !cur.tags.length ? list.filter(function (c) { return c.id !== id; }) : list;
-  }
-  function commitCard(id) {
-    if (state.editingCard !== id) return;
-    state.cards = dropEmpty(state.cards, id);
-    state.editingCard = state.cardDraft = null; isCardComposing = cardSaveDeferred = false;
-    scheduleCardSave(); render();
-  }
+  function dropEmpty(list, id) { var cur = list.find(function (c) { return c.id === id; }); return cur && !cur.content.trim() && !cur.tags.length ? list.filter(function (c) { return c.id !== id; }) : list; }
+  function commitCard(id) { if (state.editingCard !== id) return; state.cards = dropEmpty(state.cards, id); state.editingCard = state.cardDraft = null; isCardComposing = cardSaveDeferred = false; scheduleCardSave(); render(); }
   function addCard() {
     if (state.editingCard !== null) state.cards = dropEmpty(state.cards, state.editingCard);
-    var id = 'c' + (++cardSeq);
-    state.cards.push({ id: id, content: '', tags: [] });
-    state.editingCard = state.cardDraft = id; state.tagPop = null; isCardComposing = cardSaveDeferred = false;
-    render(); focusEditingCard(); return id;
+    var id = 'c' + (++cardSeq); state.cards.push({ id: id, content: '', tags: [] }); state.editingCard = state.cardDraft = id; state.tagPop = null; isCardComposing = cardSaveDeferred = false; render(); focusEditingCard(); return id;
   }
   function insertAssetPathsIntoCard(id, relPaths, errs) {
-    var tokens = (Array.isArray(relPaths) ? relPaths : []).filter(Boolean).map(function (rel) { return '![](' + rel + ')'; });
-    var errList = (Array.isArray(errs) ? errs : []).filter(Boolean);
-    if (!tokens.length) { if (errList.length) { state.error = errList.join('；'); showError(); } return; }
+    var tokens = (Array.isArray(relPaths) ? relPaths : []).filter(Boolean).map(function (rel) { return '![](' + rel + ')'; }); var errList = (Array.isArray(errs) ? errs : []).filter(Boolean);
+    if (!tokens.length) { if (errList.length) { state.error = errList.join('；'); showError(); }; return; }
     var targetId = state.cards.some(function (c) { return c.id === id; }) ? id : addCard();
-    state.cards = state.cards.map(function (c) {
-      if (c.id !== targetId) return c;
-      var head = c.content.replace(/\s+$/, '');
-      return { id: c.id, content: (head ? head + '\n' : '') + tokens.join('\n'), tags: c.tags.slice() };
-    });
-    state.cardDraft = null; state.editingCard = targetId; state.cardError = null;
-    state.error = errList.length ? errList.join('；') : null;
-    scheduleCardSave(); render(); focusEditingCard();
+    state.cards = state.cards.map(function (c) { if (c.id !== targetId) return c; var head = c.content.replace(/\s+$/, ''); return { id: c.id, content: (head ? head + '\n' : '') + tokens.join('\n'), tags: c.tags.slice() }; });
+    state.cardDraft = null; state.editingCard = targetId; state.cardError = null; state.error = errList.length ? errList.join('；') : null; scheduleCardSave(); render(); focusEditingCard();
   }
   function handleHostDropAssets(payload) {
     if (!payload || typeof payload !== 'object' || Date.now() - lastHtml5DropAt < 800) return;
-    var paths = Array.isArray(payload.paths) ? payload.paths.filter(Boolean) : [];
-    var errs = Array.isArray(payload.errors) ? payload.errors.filter(Boolean) : [];
+    var paths = Array.isArray(payload.paths) ? payload.paths.filter(Boolean) : []; var errs = Array.isArray(payload.errors) ? payload.errors.filter(Boolean) : [];
     if (!paths.length && !errs.length) return;
     if (!state.ready) { state.cardError = '日记还在加载，请稍后再拖入图片'; showError(); return; }
     if (state.rawMode) { state.error = '请返回卡片视图后再拖入图片'; showError(); return; }
@@ -431,7 +325,7 @@
       var hit = document.elementFromPoint(payload.x, payload.y), cardEl = hit && hit.closest && hit.closest('.dd-ev[data-card-id]');
       if (cardEl && cardEl.getAttribute) targetId = cardEl.getAttribute('data-card-id');
     }
-    if (!targetId) { if (!paths.length) { state.error = errs.join('；'); showError(); return; } targetId = addCard(); }
+    if (!targetId) { if (!paths.length) { state.error = errs.join('；'); showError(); return; }; targetId = addCard(); }
     insertAssetPathsIntoCard(targetId, paths, errs);
   }
   function uploadImages(id, files, createdNew) {
@@ -442,16 +336,10 @@
       if (state.editingCard === id) state.editingCard = null;
       state.cardDraft = null; render();
     };
-    if (!list.length) {
-      cleanupDraft();
-      if (all.length) { state.error = '暂仅支持 png / jpg / gif / webp / svg / bmp / avif / heic / tiff 图片'; showError(); }
-      return;
-    }
-    lastHtml5DropAt = Date.now(); state.cardError = null;
-    var relPaths = [], chain = Promise.resolve();
+    if (!list.length) { cleanupDraft(); if (all.length) { state.error = '暂仅支持 png / jpg / gif / webp / svg / bmp / avif / heic / tiff 图片'; showError(); }; return; }
+    lastHtml5DropAt = Date.now(); state.cardError = null; var relPaths = [], chain = Promise.resolve();
     list.forEach(function (f) {
-      var uploadName = normalizeImageFilename(f);
-      chain = chain.then(function () { return readFileBase64(f); })
+      var uploadName = normalizeImageFilename(f); chain = chain.then(function () { return readFileBase64(f); })
         .then(function (data) { return apiJson('/asset', 'POST', { name: uploadName, data: data }); })
         .then(function (r) { relPaths.push(r.path); });
     });
@@ -461,8 +349,7 @@
   function commitWeather(value) {
     state.weatherEdit = false;
     if (weatherSkip) { weatherSkip = false; updateWeatherDOM(false); return; }
-    var v = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
-    state.weather = v; updateWeatherDOM(false);
+    var v = String(value == null ? '' : value).replace(/\s+/g, ' ').trim(); state.weather = v; updateWeatherDOM(false);
     if (!state.date) return;
     var d = state.date;
     apiJson('/weather', 'PUT', { date: d, text: v }).then(function (r) {
@@ -477,8 +364,7 @@
     var showHint = function (msg, err) {
       state.deferHint = { text: msg, err: !!err };
       if (deferTimer !== null) window.clearTimeout(deferTimer);
-      deferTimer = window.setTimeout(function () { deferTimer = null; state.deferHint = null; renderSide(false); }, 2800);
-      renderSide(false);
+      deferTimer = window.setTimeout(function () { deferTimer = null; state.deferHint = null; renderSide(false); }, 2800); renderSide(false);
     };
     api('/todo?date=' + t).then(function (r) {
       var list = Array.isArray(r.items) ? r.items : [];
@@ -488,20 +374,17 @@
   }
   function focusEditingCard() {
     if (!cardInputEl) return;
-    var card = cardInputEl.closest('.dd-ev'), scroller = card ? card.closest('.dd-cards') : null;
-    var before = card && scroller ? card.getBoundingClientRect().top : 0;
+    var card = cardInputEl.closest('.dd-ev'), scroller = card ? card.closest('.dd-cards') : null; var before = card && scroller ? card.getBoundingClientRect().top : 0;
     try { cardInputEl.focus({ preventScroll: true }); } catch (e) { cardInputEl.focus(); }
     var n = cardInputEl.value.length;
     try { cardInputEl.setSelectionRange(n, n); } catch (e) {}
     growEl(cardInputEl);
     if (card && scroller) { var after = card.getBoundingClientRect().top; if (after !== before) scroller.scrollTop += after - before; }
   }
-
   function renderTrendChart(points, mode, heat) {
     var H = 36;
     if (mode === 'heat' && heat) {
-      var hmax = Math.max(1, heat.cells.reduce(function (m, c) { return Math.max(m, c.value); }, 0));
-      var n0 = heat.cells.length, cols = n0 > 120 ? 28 : n0 > 20 ? 7 : Math.max(1, n0);
+      var hmax = Math.max(1, heat.cells.reduce(function (m, c) { return Math.max(m, c.value); }, 0)); var n0 = heat.cells.length, cols = n0 > 120 ? 28 : n0 > 20 ? 7 : Math.max(1, n0);
       return el('div', { className: 'dd-heat', style: { gridTemplateColumns: 'repeat(' + cols + ', minmax(0, 1fr))' } }, heat.cells.map(function (c) {
         return el('span', {
           className: 'dd-heat-cell' + (c.value === 0 ? ' is-zero' : ''),
@@ -537,9 +420,7 @@
       onKeydown: function (ev) {
         if (isIMEComposing(ev)) return;
         if (ev.key === 'Enter') {
-          ev.preventDefault();
-          var name = String(ev.currentTarget.value || '').trim().replace(/^#+/, '');
-          ev.currentTarget.value = '';
+          ev.preventDefault(); var name = String(ev.currentTarget.value || '').trim().replace(/^#+/, ''); ev.currentTarget.value = '';
           if (!name) return;
           if (state.tagPool.indexOf(name) < 0) state.tagPool.push(name);
           apiJson('/tags/name', 'POST', { name: name }).catch(function () {});
@@ -576,25 +457,14 @@
     ]);
   }
   function renderCardItem(c) {
-    var editing = state.editingCard === c.id, draft = state.cardDraft === c.id;
-    var parts = splitCardContent(c.content);
-    var textParts = parts.filter(function (p) { return p.type === 'text'; }), imgParts = parts.filter(function (p) { return p.type === 'img'; });
-    var viewNodes = [];
+    var editing = state.editingCard === c.id, draft = state.cardDraft === c.id; var parts = splitCardContent(c.content);
+    var textParts = parts.filter(function (p) { return p.type === 'text'; }), imgParts = parts.filter(function (p) { return p.type === 'img'; }); var viewNodes = [];
     if (editing) {
-      var clearDraft = function (target) {
-        if (c.content.trim() && state.cardDraft === c.id) {
-          state.cardDraft = null;
-          var box = target.closest('.dd-ev');
-          if (box) box.classList.remove('is-draft');
-        }
-      };
+      var clearDraft = function (target) { if (c.content.trim() && state.cardDraft === c.id) { state.cardDraft = null; var box = target.closest('.dd-ev'); if (box) box.classList.remove('is-draft'); } };
       var ta = el('textarea', {
         className: 'dd-ev-input', rows: 1, placeholder: '写点什么…（图片直接拖进来）', spellcheck: 'false',
         onCompositionstart: function () { isCardComposing = true; },
-        onCompositionend: function (ev) {
-          isCardComposing = false; c.content = ev.target.value; clearDraft(ev.target); updateMeterDOM();
-          if (cardSaveDeferred || cardDirty) { cardSaveDeferred = false; scheduleCardSave(); }
-        },
+        onCompositionend: function (ev) { isCardComposing = false; c.content = ev.target.value; clearDraft(ev.target); updateMeterDOM(); if (cardSaveDeferred || cardDirty) { cardSaveDeferred = false; scheduleCardSave(); } },
         onInput: function (ev) { growEl(ev.target); c.content = ev.target.value; clearDraft(ev.target); scheduleCardSave(); updateMeterDOM(); },
         onBlur: function (ev) {
           if (isRendering) return;
@@ -602,22 +472,16 @@
           if (ev.relatedTarget && ((box && box.contains(ev.relatedTarget)) || currentSideEl.contains(ev.relatedTarget))) return;
           commitCard(c.id);
         },
-        onKeydown: function (ev) {
-          if (isIMEComposing(ev)) return;
-          if (ev.key === 'Escape' || (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey))) { ev.preventDefault(); commitCard(c.id); }
-        }
+        onKeydown: function (ev) { if (isIMEComposing(ev)) return; if (ev.key === 'Escape' || (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey))) { ev.preventDefault(); commitCard(c.id); } }
       });
       ta.value = c.content; cardInputEl = ta; viewNodes.push(ta);
-    } else if (textParts.length) {
-      textParts.forEach(function (p) { viewNodes.push(el('div', { className: 'dd-ev-text', text: p.text })); });
-    }
+    } else if (textParts.length) { textParts.forEach(function (p) { viewNodes.push(el('div', { className: 'dd-ev-text', text: p.text })); }); }
     imgParts.forEach(function (p) {
       var img = el('img', { className: 'dd-ev-img', src: assetUrl(p.path), alt: '', draggable: 'false', style: p.width ? { width: p.width + 'px' } : null });
       var handle = el('span', {
         className: 'dd-ev-imghandle', title: '拖动改大小',
         onMousedown: function (ev) {
-          ev.preventDefault(); ev.stopPropagation();
-          var wrap = ev.currentTarget.parentNode, startX = ev.clientX, startW = img.getBoundingClientRect().width, boxW = (wrap && wrap.clientWidth) || startW, w = startW;
+          ev.preventDefault(); ev.stopPropagation(); var wrap = ev.currentTarget.parentNode, startX = ev.clientX, startW = img.getBoundingClientRect().width, boxW = (wrap && wrap.clientWidth) || startW, w = startW;
           var move = function (e) { w = Math.max(60, Math.min(boxW, startW + (e.clientX - startX))); img.style.width = Math.round(w) + 'px'; };
           var up = function () {
             window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); document.body.style.userSelect = '';
@@ -645,39 +509,29 @@
       onDragleave: function (ev) { if (state.dropCard === c.id && shouldClearDragHighlight(ev)) { state.dropCard = null; article.classList.remove('is-drop'); } },
       onDrop: function (ev) {
         if (!hasDroppedFiles(ev)) return;
-        ev.preventDefault(); ev.stopPropagation();
-        var files = Array.prototype.slice.call((ev.dataTransfer && ev.dataTransfer.files) || []);
-        state.dropCard = null; article.classList.remove('is-drop'); uploadImages(c.id, files, false);
+        ev.preventDefault(); ev.stopPropagation(); var files = Array.prototype.slice.call((ev.dataTransfer && ev.dataTransfer.files) || []); state.dropCard = null; article.classList.remove('is-drop'); uploadImages(c.id, files, false);
       }
     }, [
       el('div', {
         className: 'dd-ev-main',
-        onClick: editing ? null : function () {
-          state.tagPop = null; state.editingCard = c.id; state.cardDraft = !c.content.trim() && !c.tags.length ? c.id : null; render(); focusEditingCard();
-        }
+        onClick: editing ? null : function () { state.tagPop = null; state.editingCard = c.id; state.cardDraft = !c.content.trim() && !c.tags.length ? c.id : null; render(); focusEditingCard(); }
       }, [el('div', { className: 'dd-ev-view' }, viewNodes)]),
       el('button', {
         type: 'button', className: 'dd-ev-side', 'aria-label': '选择分类标签',
         onClick: function () {
           if (state.tagPop === c.id) { state.tagPop = null; render(); return; }
           if (state.editingCard !== null && state.editingCard !== c.id) { state.cards = dropEmpty(state.cards, state.editingCard); state.editingCard = state.cardDraft = null; scheduleCardSave(); }
-          var r = article.getBoundingClientRect(), w = 232, hgt = 150;
-          var top = r.top + hgt > window.innerHeight - 12 ? Math.max(12, window.innerHeight - hgt - 12) : r.top;
-          state.tagPos = { top: top, left: Math.max(12, Math.min(window.innerWidth - w - 12, r.left + 12)) };
-          state.tagPop = c.id; render();
+          var r = article.getBoundingClientRect(), w = 232, hgt = 150; var top = r.top + hgt > window.innerHeight - 12 ? Math.max(12, window.innerHeight - hgt - 12) : r.top;
+          state.tagPos = { top: top, left: Math.max(12, Math.min(window.innerWidth - w - 12, r.left + 12)) }; state.tagPop = c.id; render();
         }
       }, c.tags.length ? c.tags.map(function (t) { return el('span', { className: 'dd-ev-tag', text: '# ' + t }); }) : [el('span', { className: 'dd-ev-add', text: '#' })]),
       state.tagPop === c.id ? renderTagPop(c) : null
     ]);
     return article;
   }
-
   function buildSideEl() {
-    var days = (state.range && state.range.days) || {}, stats = (state.range && state.range.stats) || { days: 0, chars: 0, avg: 0, streak: 0, best: null };
-    var p = parseDate(state.anchor), calBody;
-    var pickDay = function (ds) {
-      return function () { state.anchor = ds; if (state.range && (ds < state.range.start || ds > state.range.end)) loadRange(state.granularity, ds); openDate(ds); };
-    };
+    var days = (state.range && state.range.days) || {}, stats = (state.range && state.range.stats) || { days: 0, chars: 0, avg: 0, streak: 0, best: null }; var p = parseDate(state.anchor), calBody;
+    var pickDay = function (ds) { return function () { state.anchor = ds; if (state.range && (ds < state.range.start || ds > state.range.end)) loadRange(state.granularity, ds); openDate(ds); }; };
     if (state.granularity === 'year') {
       calBody = el('div', { className: 'dd-years' }, Array.from({ length: 12 }, function (_, idx) {
         var m = idx + 1, ms = monthSum(days, p.y, m), pct = stats.chars > 0 ? Math.round((ms.sum / stats.chars) * 100) : 0;
@@ -699,8 +553,7 @@
     } else {
       var gCells = Array.from({ length: firstWeekdayOffset(p.y, p.m) }, function () { return el('button', { type: 'button', className: 'dd-cell is-empty', disabled: true }); });
       for (var day = 1; day <= daysInMonth(p.y, p.m); day += 1) {
-        var ds = dateStr(p.y, p.m, day), rec = days[ds];
-        var cls = ['dd-cell', rec ? 'has-entry' : '', ds === state.today ? 'is-today' : '', ds === state.date ? 'is-selected' : ''].filter(Boolean).join(' ');
+        var ds = dateStr(p.y, p.m, day), rec = days[ds]; var cls = ['dd-cell', rec ? 'has-entry' : '', ds === state.today ? 'is-today' : '', ds === state.date ? 'is-selected' : ''].filter(Boolean).join(' ');
         gCells.push(el('button', { type: 'button', className: cls, title: rec ? ds + ' · ' + rec.chars + ' 字' : ds, onClick: pickDay(ds) }, [String(day), rec ? el('span', { className: 'dd-dot' }) : null]));
       }
       calBody = el('div', null, [el('div', { className: 'dd-weekhead' }, WEEK_SHORT.map(function (w) { return el('span', { text: w }); })), el('div', { className: 'dd-grid' }, gCells)]);
@@ -708,8 +561,7 @@
     var shiftPeriod = function (delta) {
       var a = state.anchor, ap = parseDate(a), next;
       if (state.granularity === 'year') next = dateStr(ap.y + delta, ap.m, Math.min(ap.d, daysInMonth(ap.y + delta, ap.m)));
-      else if (state.granularity === 'month') { var y = ap.y, m = ap.m + delta; if (m < 1) { m = 12; y -= 1; } if (m > 12) { m = 1; y += 1; } next = dateStr(y, m, Math.min(ap.d, daysInMonth(y, m))); }
-      else next = addDays(a, delta * 7);
+      else if (state.granularity === 'month') { var y = ap.y, m = ap.m + delta; if (m < 1) { m = 12; y -= 1; }; if (m > 12) { m = 1; y += 1; }; next = dateStr(y, m, Math.min(ap.d, daysInMonth(y, m))); } else next = addDays(a, delta * 7);
       state.anchor = next; loadRange(state.granularity, next).then(loadStatsRange);
     };
     var seg = function (pairs, active, onPick, titleSuffix) {
@@ -720,19 +572,12 @@
     function togglePanel(name, label) {
       return el('button', {
         type: 'button', className: 'dd-toggle-' + name, text: label, 'aria-expanded': String(state.panel === name),
-        onClick: function () {
-          state.panel = state.panel === name ? '' : name;
-          renderSide(true);
-          if (state.panel === 'stats') loadStatsRange();
-        }
+        onClick: function () { state.panel = state.panel === name ? '' : name; renderSide(true); if (state.panel === 'stats') loadStatsRange(); }
       });
     }
     var done = state.todoItems.filter(function (item) { return item.completed; }).length;
     var toolbar = el('div', { className: 'dd-calendar-tools' }, [
-        seg([['year', '年'], ['month', '月'], ['week', '周']], state.granularity, function (g) {
-          if (state.granularity === g) return;
-          state.granularity = g; loadRange(g, state.anchor).then(loadStatsRange);
-        }),
+        seg([['year', '年'], ['month', '月'], ['week', '周']], state.granularity, function (g) { if (state.granularity === g) return; state.granularity = g; loadRange(g, state.anchor).then(loadStatsRange); }),
         el('div', { className: 'dd-period' }, [
           el('button', { type: 'button', className: 'dd-navbtn', text: '‹', 'aria-label': '上一段', 'data-tooltip': '上一段', onClick: function () { shiftPeriod(-1); } }),
           el('span', { className: 'dd-period-label', text: periodLabel(state.granularity, state.anchor) }),
@@ -744,11 +589,9 @@
         togglePanel('todo', '待办' + (state.todoItems.length ? ' ' + done + '/' + state.todoItems.length : '')),
         togglePanel('stats', '统计')
       ]);
-    var calCard = el('section', { className: 'dd-calendar' }, [toolbar, calBody]);
-    var statsCard = null;
+    var calCard = el('section', { className: 'dd-calendar' }, [toolbar, calBody]); var statsCard = null;
     if (state.panel === 'stats') {
-      var scoped = state.statsScope === state.granularity ? state.range : state.statsRange;
-      var scopedDays = (scoped && scoped.days) || {}, scopedStats = (scoped && scoped.stats) || { days: 0, chars: 0, avg: 0, streak: 0, best: null };
+      var scoped = state.statsScope === state.granularity ? state.range : state.statsRange; var scopedDays = (scoped && scoped.days) || {}, scopedStats = (scoped && scoped.stats) || { days: 0, chars: 0, avg: 0, streak: 0, best: null };
       var points = state.statsScope === 'all' ? trendPointsAll(scopedDays) : trendPoints(state.statsScope, state.anchor, scopedDays);
       var statTile = function (k, v, unit) { return el('div', { className: 'dd-stat' }, [el('div', { className: 'dd-stat-k', text: k }), el('div', { className: 'dd-stat-v' }, unit ? [v, el('small', { text: unit })] : [v])]); };
       statsCard = el('section', { className: 'dd-panel' }, [
@@ -783,16 +626,13 @@
           },
           onKeydown: function (ev) {
             if (isIMEComposing(ev)) return;
-            if (ev.key === 'Enter') { ev.preventDefault(); ev.currentTarget.blur(); }
-            else if (ev.key === 'Escape') { ev.preventDefault(); state.todoAdding = false; state.todoDraft = ''; renderSide(true); }
+            if (ev.key === 'Enter') { ev.preventDefault(); ev.currentTarget.blur(); } else if (ev.key === 'Escape') { ev.preventDefault(); state.todoAdding = false; state.todoDraft = ''; renderSide(true); }
           }
         });
-        todoDraftInput.value = state.todoDraft;
-        todoRows.push(el('div', { className: 'dd-todo-row is-draft' }, [el('span', { className: 'dd-todo-radio' }), todoDraftInput]));
+        todoDraftInput.value = state.todoDraft; todoRows.push(el('div', { className: 'dd-todo-row is-draft' }, [el('span', { className: 'dd-todo-radio' }), todoDraftInput]));
       }
       state.todoItems.forEach(function (it, i) {
-        var isEdit = state.editingTodo === i, canDefer = !it.completed && !isEdit && state.date && state.today && state.date < state.today;
-        var rowContent;
+        var isEdit = state.editingTodo === i, canDefer = !it.completed && !isEdit && state.date && state.today && state.date < state.today; var rowContent;
         if (isEdit) {
           todoEditInput = el('input', {
             className: 'dd-todo-edit', spellcheck: 'false',
@@ -805,8 +645,7 @@
             },
             onKeydown: function (ev) {
               if (isIMEComposing(ev)) return;
-              if (ev.key === 'Enter') { ev.preventDefault(); ev.currentTarget.blur(); }
-              else if (ev.key === 'Escape') { ev.preventDefault(); state.editingTodo = null; renderSide(true); }
+              if (ev.key === 'Enter') { ev.preventDefault(); ev.currentTarget.blur(); } else if (ev.key === 'Escape') { ev.preventDefault(); state.editingTodo = null; renderSide(true); }
               else if (ev.key === 'Backspace' && state.editText === '') { ev.preventDefault(); state.editingTodo = null; todoPost('/todo/delete', { date: state.date, index: i }, state.date); }
             }
           });
@@ -831,13 +670,10 @@
     }
     return { sideEl: el('section', { className: 'dd-side' }, [calCard, statsCard, todoCard]), todoDraftInput: todoDraftInput, todoEditInput: todoEditInput };
   }
-
   function renderSide(force) {
     if (!state.anchor || !currentSideEl || !currentSideEl.parentNode) { render(); return; }
     if (!force && isSideInputFocused()) { pendingSideRender = true; return; }
-    pendingSideRender = false;
-    var prevScroll = currentSideEl.scrollTop, built = buildSideEl();
-    isRendering = true;
+    pendingSideRender = false; var prevScroll = currentSideEl.scrollTop, built = buildSideEl(); isRendering = true;
     try {
       if (typeof currentSideEl.replaceWith === 'function') currentSideEl.replaceWith(built.sideEl);
       else currentSideEl.parentNode.replaceChild(built.sideEl, currentSideEl);
@@ -845,18 +681,14 @@
     } finally { isRendering = false; }
     if (prevScroll) currentSideEl.scrollTop = prevScroll;
     todoDraftEl = built.todoDraftInput; todoEditEl = built.todoEditInput;
-    if (force) { if (todoDraftEl) try { todoDraftEl.focus(); } catch (e) {} if (todoEditEl) try { todoEditEl.focus(); } catch (e) {} }
+    if (force) { if (todoDraftEl) try { todoDraftEl.focus(); } catch (e) {}; if (todoEditEl) try { todoEditEl.focus(); } catch (e) {} }
   }
   function buildWeatherNode() {
     if (state.weatherEdit) {
       var input = el('input', {
         className: 'dd-weather-input', placeholder: '晴 6~17°', spellcheck: 'false',
         onBlur: function (ev) { if (!isRendering) commitWeather(ev.target.value); },
-        onKeydown: function (ev) {
-          if (isIMEComposing(ev)) return;
-          if (ev.key === 'Enter') { ev.preventDefault(); ev.currentTarget.blur(); }
-          else if (ev.key === 'Escape') { ev.preventDefault(); weatherSkip = true; ev.currentTarget.blur(); }
-        }
+        onKeydown: function (ev) { if (isIMEComposing(ev)) return; if (ev.key === 'Enter') { ev.preventDefault(); ev.currentTarget.blur(); } else if (ev.key === 'Escape') { ev.preventDefault(); weatherSkip = true; ev.currentTarget.blur(); } }
       });
       input.value = state.weatherDraft; weatherInputRef = input; return input;
     }
@@ -869,15 +701,12 @@
   }
   function updateWeatherDOM(shouldFocus) {
     if (!weatherSlotEl) return;
-    var next = buildWeatherNode();
-    isRendering = true;
+    var next = buildWeatherNode(); isRendering = true;
     try { weatherSlotEl.textContent = ''; weatherSlotEl.appendChild(next); } finally { isRendering = false; }
     if (shouldFocus && weatherInputRef) try { weatherInputRef.focus(); weatherInputRef.select(); } catch (e) {}
   }
-
   function render() {
-    var prevCardsEl = rootEl.querySelector('.dd-cards'), prevSideEl = rootEl.querySelector('.dd-side');
-    var prevScroll = { cards: prevCardsEl ? prevCardsEl.scrollTop : 0, side: prevSideEl ? prevSideEl.scrollTop : 0 };
+    var prevCardsEl = rootEl.querySelector('.dd-cards'), prevSideEl = rootEl.querySelector('.dd-side'); var prevScroll = { cards: prevCardsEl ? prevCardsEl.scrollTop : 0, side: prevSideEl ? prevSideEl.scrollTop : 0 };
     var activeFocus = null, ae = document.activeElement;
     if (ae && rootEl.contains(ae)) {
       var sel = { start: typeof ae.selectionStart === 'number' ? ae.selectionStart : null, end: typeof ae.selectionEnd === 'number' ? ae.selectionEnd : null, dir: ae.selectionDirection || 'none' };
@@ -885,15 +714,8 @@
       else if (rawInputEl && ae === rawInputEl && state.rawMode) activeFocus = Object.assign({ kind: 'raw' }, sel);
     }
     cardInputEl = rawInputEl = todoDraftEl = todoEditEl = weatherInputRef = currentSideEl = errorNode = weatherSlotEl = null;
-    if (!state.anchor) {
-      isRendering = true;
-      try { rootEl.textContent = ''; rootEl.appendChild(el('div', { className: 'dd-loading', text: state.error ? ('打开日记失败：' + state.error) : '正在打开日记…' })); }
-      finally { isRendering = false; }
-      return;
-    }
-    var builtSide = buildSideEl(), sideEl = builtSide.sideEl;
-    todoDraftEl = builtSide.todoDraftInput; todoEditEl = builtSide.todoEditInput;
-    statusNode = el('span', { className: 'dd-status' }); updateStatusDOM();
+    if (!state.anchor) { isRendering = true; try { rootEl.textContent = ''; rootEl.appendChild(el('div', { className: 'dd-loading', text: state.error ? ('打开日记失败：' + state.error) : '正在打开日记…' })); } finally { isRendering = false; }; return; }
+    var builtSide = buildSideEl(), sideEl = builtSide.sideEl; todoDraftEl = builtSide.todoDraftInput; todoEditEl = builtSide.todoEditInput; statusNode = el('span', { className: 'dd-status' }); updateStatusDOM();
     weatherSlotEl = el('span', { className: 'dd-weather-slot' }, [buildWeatherNode()]);
     var headEl = el('div', { className: 'dd-editor-head' }, [
       el('span', { className: 'dd-title' }, [state.date ? state.date.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, '$1 年 $2 月 $3 日') : '—', el('small', { text: state.date ? weekdayOf(state.date) : '' })]),
@@ -905,8 +727,7 @@
         }
       }) : null,
       statusNode, weatherSlotEl
-    ]);
-    var contentArea;
+    ]); var contentArea;
     if (state.rawMode) {
       var rawTa = el('textarea', {
         className: 'dd-textarea', placeholder: '整篇原文在这里，改完离开自动保存。', spellcheck: 'false', disabled: !state.ready,
@@ -916,10 +737,8 @@
         onKeydown: function (ev) {
           if ((ev.metaKey || ev.ctrlKey) && ev.key === 's') { ev.preventDefault(); flush(); return; }
           if (ev.key === 'Enter' && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !isIMEComposing(ev)) {
-            ev.preventDefault();
-            var t = ev.target, s = t.selectionStart, e = t.selectionEnd, ins = '\n' + FULL;
-            state.body = state.body.slice(0, s) + ins + state.body.slice(e); t.value = state.body; t.selectionStart = t.selectionEnd = s + ins.length;
-            scheduleRawSave(); updateMeterDOM();
+            ev.preventDefault(); var t = ev.target, s = t.selectionStart, e = t.selectionEnd, ins = '\n' + FULL;
+            state.body = state.body.slice(0, s) + ins + state.body.slice(e); t.value = state.body; t.selectionStart = t.selectionEnd = s + ins.length; scheduleRawSave(); updateMeterDOM();
           }
         }
       });
@@ -942,7 +761,7 @@
       var cardsWrap = el('div', {
         className: 'dd-cards' + (state.dropCard === '__blank' ? ' is-drop' : ''),
         onScroll: function () { if (state.tagPop !== null) { state.tagPop = null; render(); } },
-        onClick: function () { if (state.tagPop !== null) { state.tagPop = null; render(); return; } addCard(); },
+        onClick: function () { if (state.tagPop !== null) { state.tagPop = null; render(); return; }; addCard(); },
         onDragover: function (ev) {
           if (!hasDroppedFiles(ev)) return;
           ev.preventDefault(); ev.stopPropagation();
@@ -952,30 +771,26 @@
         onDragleave: function (ev) { if (state.dropCard === '__blank' && shouldClearDragHighlight(ev)) { state.dropCard = null; cardsWrap.classList.remove('is-drop'); } },
         onDrop: function (ev) {
           if (!hasDroppedFiles(ev)) return;
-          ev.preventDefault(); ev.stopPropagation();
-          var files = Array.prototype.slice.call((ev.dataTransfer && ev.dataTransfer.files) || []);
+          ev.preventDefault(); ev.stopPropagation(); var files = Array.prototype.slice.call((ev.dataTransfer && ev.dataTransfer.files) || []);
           state.dropCard = null; cardsWrap.classList.remove('is-drop'); uploadImages(addCard(), files, true);
         }
       }, cardsNodes);
       contentArea = cardsWrap;
     }
-    meterNode = el('div', { className: 'dd-meter' }); updateMeterDOM();
-    errorNode = el('p', { className: 'dd-err' }); updateErrorDOM();
+    meterNode = el('div', { className: 'dd-meter' }); updateMeterDOM(); errorNode = el('p', { className: 'dd-err' }); updateErrorDOM();
     var mainCard = el('div', {
       className: 'dd-main-card',
       onDragover: function (ev) { if (!hasDroppedFiles(ev)) return; ev.preventDefault(); ev.stopPropagation(); if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'; },
       onDrop: function (ev) {
         if (!hasDroppedFiles(ev)) return;
-        ev.preventDefault(); ev.stopPropagation();
-        var files = Array.prototype.slice.call((ev.dataTransfer && ev.dataTransfer.files) || []);
+        ev.preventDefault(); ev.stopPropagation(); var files = Array.prototype.slice.call((ev.dataTransfer && ev.dataTransfer.files) || []);
         if (state.rawMode) { state.error = '请返回卡片视图后再拖入图片'; showError(); return; }
         uploadImages(addCard(), files, true);
       }
     }, [errorNode, contentArea, meterNode]);
     isRendering = true;
     try {
-      rootEl.textContent = ''; rootEl.appendChild(headEl); rootEl.appendChild(sideEl);
-      rootEl.appendChild(el('main', { className: 'dd-editor' }, [mainCard])); currentSideEl = sideEl;
+      rootEl.textContent = ''; rootEl.appendChild(headEl); rootEl.appendChild(sideEl); rootEl.appendChild(el('main', { className: 'dd-editor' }, [mainCard])); currentSideEl = sideEl;
     } finally { isRendering = false; }
     var nextCardsEl = rootEl.querySelector('.dd-cards'), nextSideEl = rootEl.querySelector('.dd-side');
     if (nextCardsEl && prevScroll.cards) nextCardsEl.scrollTop = prevScroll.cards;
@@ -987,30 +802,15 @@
         if (activeFocus.start !== null && activeFocus.end !== null) try { target.setSelectionRange(activeFocus.start, activeFocus.end, activeFocus.dir); } catch (e) {}
         if (activeFocus.kind === 'card') growEl(target);
       }
-    } else {
-      if (todoDraftEl) try { todoDraftEl.focus(); } catch (e) {}
-      if (todoEditEl) try { todoEditEl.focus(); } catch (e) {}
-      if (weatherInputRef) try { weatherInputRef.focus(); weatherInputRef.select(); } catch (e) {}
-    }
+    } else { if (todoDraftEl) try { todoDraftEl.focus(); } catch (e) {}; if (todoEditEl) try { todoEditEl.focus(); } catch (e) {}; if (weatherInputRef) try { weatherInputRef.focus(); weatherInputRef.select(); } catch (e) {} }
   }
-
-  document.addEventListener('mousedown', function (ev) {
-    if (state.tagPop === null || (ev.target && ev.target.closest && (ev.target.closest('.dd-tagpop') || ev.target.closest('.dd-ev-side')))) return;
-    state.tagPop = null; render();
-  });
+  document.addEventListener('mousedown', function (ev) { if (state.tagPop === null || (ev.target && ev.target.closest && (ev.target.closest('.dd-tagpop') || ev.target.closest('.dd-ev-side')))) return; state.tagPop = null; render(); });
   document.addEventListener('dragover', function (ev) { if (!hasDroppedFiles(ev)) return; ev.preventDefault(); if (ev.dataTransfer) ev.dataTransfer.dropEffect = state.rawMode ? 'none' : 'copy'; });
   document.addEventListener('drop', function (ev) { if (!hasDroppedFiles(ev)) return; ev.preventDefault(); state.dropCard = null; });
   document.addEventListener('keydown', function (ev) { if ((ev.metaKey || ev.ctrlKey) && ev.key === 's') { ev.preventDefault(); flush(); } });
-  window.addEventListener('assetry:event', function (event) {
-    var detail = event.detail;
-    if (detail && detail.name === 'visibility' && detail.payload && !detail.payload.visible && !isRawComposing && !isCardComposing) flush();
-  });
+  window.addEventListener('assetry:event', function (event) { var detail = event.detail; if (detail && detail.name === 'visibility' && detail.payload && !detail.payload.visible && !isRawComposing && !isCardComposing) flush(); });
   window.addEventListener('pagehide', flush); window.addEventListener('beforeunload', flush);
-
-  if (window.assetry && window.assetry.on) {
-    window.assetry.on('diary.drop-assets', handleHostDropAssets);
-  }
-
+  if (window.assetry && window.assetry.on) { window.assetry.on('diary.drop-assets', handleHostDropAssets); }
   api('/meta').then(function (meta) {
     state.today = state.anchor = state.date = meta.today;
     return Promise.all([
@@ -1020,10 +820,7 @@
       api('/todo?date=' + meta.today).catch(function () { return { items: [] }; })
     ]);
   }).then(function (res) {
-    state.range = res[0]; applyEntry(res[1]);
-    state.tagPool = (Array.isArray(res[2].tags) ? res[2].tags : []).map(function (t) { return String(t).replace(/^#+/, ''); }).filter(Boolean);
-    state.todoItems = Array.isArray(res[3].items) ? res[3].items : [];
-    state.ready = true; render(); loadStatsRange();
+    state.range = res[0]; applyEntry(res[1]); state.tagPool = (Array.isArray(res[2].tags) ? res[2].tags : []).map(function (t) { return String(t).replace(/^#+/, ''); }).filter(Boolean);
+    state.todoItems = Array.isArray(res[3].items) ? res[3].items : []; state.ready = true; render(); loadStatsRange();
   }).catch(function (e) { state.error = errMsg(e); render(); });
 })();
-

@@ -46,16 +46,7 @@ func (s *Service) resetSearchCaches(rev int64) {
 	when(s.searchFastCache != nil, func() { clear(s.searchFastCache); s.searchFastKeys = s.searchFastKeys[:0] })
 	when(s.searchCache != nil, func() { clear(s.searchCache); s.searchCacheKeys = s.searchCacheKeys[:0] })
 }
-func getOrPutSearchCache[K comparable](s *Service, st *core.LibraryStore, rev int64, req SearchRequest, m *map[K]*searchCacheEntry, keys *[]K, k K) (*searchCacheEntry, error) {
-	if s.searchCacheRev == rev {
-		if entry, ok := (*m)[k]; ok {
-			return entry, nil
-		}
-	}
-	entry, err := s.computeSearchEntry(st, req)
-	if err != nil {
-		return nil, err
-	}
+func putSearchCache[K comparable](s *Service, rev int64, m *map[K]*searchCacheEntry, keys *[]K, k K, entry *searchCacheEntry) {
 	when(s.searchCacheRev != rev, func() { s.resetSearchCaches(rev) })
 	when(*m == nil, func() { *m = make(map[K]*searchCacheEntry, 8) })
 	if _, exists := (*m)[k]; !exists {
@@ -66,6 +57,18 @@ func getOrPutSearchCache[K comparable](s *Service, st *core.LibraryStore, rev in
 		*keys = append(*keys, k)
 	}
 	(*m)[k] = entry
+}
+func getOrPutSearchCache[K comparable](s *Service, st *core.LibraryStore, rev int64, req SearchRequest, m *map[K]*searchCacheEntry, keys *[]K, k K) (*searchCacheEntry, error) {
+	if s.searchCacheRev == rev {
+		if entry, ok := (*m)[k]; ok {
+			return entry, nil
+		}
+	}
+	entry, err := s.computeSearchEntry(st, req)
+	if err != nil {
+		return nil, err
+	}
+	putSearchCache(s, rev, m, keys, k, entry)
 	return entry, nil
 }
 func (s *Service) getOrComputeSearchEntry(st *core.LibraryStore, rev int64, req SearchRequest) (*searchCacheEntry, error) {
@@ -135,19 +138,13 @@ func filterItems(items []model.AssetItem, keep func(*model.AssetItem) bool) []mo
 	}
 	return out
 }
-func filterBaseItems(st *core.LibraryStore, q model.ItemQuery, req SearchRequest, items []model.AssetItem) []model.AssetItem {
+func baseItemMatcher(st *core.LibraryStore, q model.ItemQuery, req SearchRequest) func(*model.AssetItem) bool {
 	excludeColl := q.Filter.Kind != model.FilterCollections && q.Space != model.ItemSpaceCollection
 	relPrefix := strings.Trim(strings.TrimSpace(req.RelPath), "/")
 	filterRel := relPrefix != "" && (strings.TrimSpace(req.Query) == "" || req.ScopePinned)
-	// 截屏时间范围筛选（「全部截屏 / 今天 / 本周 / 过期清理档位」）按条目 created_at 上下界过滤。
-	createdAfter, createdBefore := max(0, req.CreatedAfter), max(0, req.CreatedBefore)
-
-	slashPrefix := relPrefix + "/"
-	return filterItems(items, func(it *model.AssetItem) bool {
-		if createdAfter > 0 && it.CreatedAt.UnixMilli() < createdAfter {
-			return false
-		}
-		if createdBefore > 0 && it.CreatedAt.UnixMilli() >= createdBefore {
+	createdAfter, createdBefore, slashPrefix := max(0, req.CreatedAfter), max(0, req.CreatedBefore), relPrefix+"/"
+	return func(it *model.AssetItem) bool {
+		if (createdAfter > 0 && it.CreatedAt.UnixMilli() < createdAfter) || (createdBefore > 0 && it.CreatedAt.UnixMilli() >= createdBefore) {
 			return false
 		}
 		if st.IsScreenshotItem(*it) && (q.Filter.Kind != model.FilterByMount || q.Filter.MountUID != it.MountUID) {
@@ -161,7 +158,10 @@ func filterBaseItems(st *core.LibraryStore, q model.ItemQuery, req SearchRequest
 			return norm == relPrefix || strings.HasPrefix(norm, slashPrefix)
 		}
 		return true
-	})
+	}
+}
+func filterBaseItems(st *core.LibraryStore, q model.ItemQuery, req SearchRequest, items []model.AssetItem) []model.AssetItem {
+	return filterItems(items, baseItemMatcher(st, q, req))
 }
 func filterByExts(items []model.AssetItem, exts []string) []model.AssetItem {
 	if len(exts) == 0 {

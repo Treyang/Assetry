@@ -5,24 +5,18 @@ import type { AssetVersionDTO, ItemDetailDTO } from '../types/ipc'
 import { useSnapshot } from '../composables/useSnapshot'
 import { formatDateTime } from '../utils/format'
 import IconSvg from './IconSvg.vue'
-
-const props = defineProps<{ item: ItemDetailDTO; isReadOnly: boolean }>()
-const emit = defineEmits<{ toast: [message: string]; changed: [] }>()
-const versions = ref<AssetVersionDTO[]>([]), pinnedVersion = ref(0), latestVersion = ref(0), selectedNum = ref(0)
-const loading = ref(false), busy = ref(false), commitOpen = ref(false), commitNote = ref(''), commitDraft = ref('')
+const props = defineProps<{ item: ItemDetailDTO; isReadOnly: boolean }>(); const emit = defineEmits<{ toast: [message: string]; changed: [] }>()
+const versions = ref<AssetVersionDTO[]>([]), pinnedVersion = ref(0), latestVersion = ref(0), selectedNum = ref(0); const loading = ref(false), busy = ref(false), commitOpen = ref(false), commitNote = ref(''), commitDraft = ref('')
 const displayedNum = computed(() => pinnedVersion.value > 0 ? pinnedVersion.value : latestVersion.value)
 const activeVersion = computed(() => versions.value.find((v) => v.versionNum === selectedNum.value) ?? versions.value[versions.value.length - 1] ?? null)
 const canEditText = computed(() => { const k = activeVersion.value?.contentKind || props.item.kind; return k === 'text' || k === 'note' || k === 'code' })
-
 const { snapshot, error: previewError, retry } = useSnapshot(() => props.item.id, () => selectedNum.value || undefined, () => undefined)
 async function loadVersions(itemId: string) {
   if (!isDesktopConnected() || !itemId) { versions.value = []; pinnedVersion.value = latestVersion.value = selectedNum.value = 0; return }
   loading.value = true
   try {
-    const resp = await assetryClient.getAssetVersions(itemId); if (props.item.id !== itemId) return
-    versions.value = resp.versions ?? []; pinnedVersion.value = resp.pinnedVersion ?? 0; latestVersion.value = resp.latestVersion ?? 0
-    const nextSel = selectedNum.value && versions.value.some((v) => v.versionNum === selectedNum.value) ? selectedNum.value : (pinnedVersion.value > 0 ? pinnedVersion.value : latestVersion.value)
-    selectedNum.value = nextSel
+    const resp = await assetryClient.getAssetVersions(itemId); if (props.item.id !== itemId) return; versions.value = resp.versions ?? []; pinnedVersion.value = resp.pinnedVersion ?? 0; latestVersion.value = resp.latestVersion ?? 0
+    const nextSel = selectedNum.value && versions.value.some((v) => v.versionNum === selectedNum.value) ? selectedNum.value : (pinnedVersion.value > 0 ? pinnedVersion.value : latestVersion.value); selectedNum.value = nextSel
   } catch (e) { emit('toast', e instanceof Error ? e.message : '读取版本记录失败') }
   finally { loading.value = false }
 }
@@ -34,16 +28,14 @@ const selectVersion = (num: number) => { selectedNum.value = num }
 async function togglePin(num: number) {
   if (busy.value || props.isReadOnly) return; busy.value = true
   try { await assetryClient.setAssetPinnedVersion({ itemId: props.item.id, versionNum: num }); pinnedVersion.value = num; emit('toast', num > 0 ? `展示已固定为 V${num}` : '已恢复跟随最新版本'); emit('changed') }
-  catch (e) { emit('toast', e instanceof Error ? e.message : '切换展示版本失败') }
-  finally { busy.value = false }
+  catch (e) { emit('toast', e instanceof Error ? e.message : '切换展示版本失败') } finally { busy.value = false }
 }
 const openCommit = () => { if (!commitOpen.value && canEditText.value) commitDraft.value = snapshot.value?.text ?? ''; commitOpen.value = !commitOpen.value }
 async function submitCommit() {
   if (busy.value || props.isReadOnly) return; busy.value = true
   try {
     const v = await assetryClient.commitAssetVersion({ itemId: props.item.id, content: canEditText.value ? commitDraft.value : undefined, note: commitNote.value.trim() })
-    commitOpen.value = false; commitNote.value = ''; selectedNum.value = v.versionNum
-    emit('toast', pinnedVersion.value > 0 ? `已保存 V${v.versionNum}（当前展示仍固定 V${pinnedVersion.value}）` : `已保存新版本 V${v.versionNum}`)
+    commitOpen.value = false; commitNote.value = ''; selectedNum.value = v.versionNum; emit('toast', pinnedVersion.value > 0 ? `已保存 V${v.versionNum}（当前展示仍固定 V${pinnedVersion.value}）` : `已保存新版本 V${v.versionNum}`)
     await loadVersions(props.item.id); emit('changed')
   } catch (e) { emit('toast', e instanceof Error ? e.message : '保存新版本失败') }
   finally { busy.value = false }
@@ -63,8 +55,7 @@ async function submitCommit() {
         <span>V{{ v.versionNum }}</span><span v-if="pinnedVersion === v.versionNum" class="chip-tag">固定</span><span v-else-if="v.versionNum === latestVersion && pinnedVersion === 0" class="chip-tag is-latest">当前</span>
       </button>
     </div>
-    <p v-else-if="loading" class="muted-hint">读取版本记录…</p>
-    <p v-else class="muted-hint">暂无快照记录</p>
+    <p v-else-if="loading" class="muted-hint">读取版本记录…</p><p v-else class="muted-hint">暂无快照记录</p>
     <div v-if="activeVersion" class="version-detail">
       <div class="version-meta">
         <span>V{{ activeVersion.versionNum }} · {{ formatDateTime(activeVersion.createdAt) }}</span>
@@ -73,8 +64,7 @@ async function submitCommit() {
           <button v-else type="button" class="text-button" :disabled="busy" @click="togglePin(0)">跟随最新</button>
         </div>
       </div>
-      <p v-if="activeVersion.note" class="version-note">{{ activeVersion.note }}</p>
-      <div v-if="previewError" role="alert">{{ previewError }} <button class="text-button" @click="retry">重试</button></div>
+      <p v-if="activeVersion.note" class="version-note">{{ activeVersion.note }}</p><div v-if="previewError" role="alert">{{ previewError }} <button class="text-button" @click="retry">重试</button></div>
       <img v-else-if="snapshot && activeVersion.contentKind === 'image' && activeVersion.mediaUrl" :src="activeVersion.mediaUrl" :alt="`V${activeVersion.versionNum} 图像快照`" class="version-img" :key="activeVersion.snapshotSha" @error="previewError = '无法预览这份图像快照'" decoding="async" draggable="false" />
       <pre v-else-if="snapshot?.text" class="version-text scroller">{{ snapshot.text }}</pre>
     </div>

@@ -243,8 +243,6 @@ func (s *EmbeddingIndexSnapshot) VectorFor(space, modelKey string, dbID int64) (
 func (s *EmbeddingIndexSnapshot) SearchSimilar(space, modelKey string, queryVec []float32, topK int, excludeID int64) []ScoredItem {
 	return s.SearchSimilarFiltered(space, modelKey, queryVec, topK, excludeID, nil)
 }
-
-// SearchSimilarFiltered 在截取前 K 名之前限定候选。分片并行调用 allow，回调只能读取稳定数据。
 func (s *EmbeddingIndexSnapshot) SearchSimilarFiltered(space, modelKey string, queryVec []float32, topK int, excludeID int64, allow func(int64) bool) []ScoredItem {
 	m := s.matrixFor(space, modelKey)
 	if m == nil || len(queryVec) == 0 || m.dim != len(queryVec) || len(m.dbIDs) == 0 {

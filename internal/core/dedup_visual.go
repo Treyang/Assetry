@@ -7,89 +7,62 @@ import (
 	"fmt"
 	"github.com/egoist/mygo/plugins/sqlite"
 	"math"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 )
 
-// 032 资产库视觉相似图去重与 3D 建模弱提示（M2）：
-// 完全复用 item_embeddings(space='image', model_key='swift:vn-featureprint-v1') 与无锁点积检索，
-// 零新增第三方依赖；范围严格限定资产库条目，收藏夹与截屏永不进入。
-// 视觉相似组绝不自动删除，也不进入「一键去重（安全项）」，只能逐组由用户三选一。
-
 const (
-	// DedupIgnoredPairsMetaKey 把用户明确排除的相似对以排序后的 (minUID, maxUID) 规范键 JSON 存入 meta 表。
 	DedupIgnoredPairsMetaKey      = "dedup_ignored_pairs_v1"
 	visualDedupDefaultThreshold   = float32(0.92)
 	visualDedupMaxGroupSize       = 12
 	visualDedupThresholdTolerance = float64(0.0005)
 )
 
-// VisualDedupItem 是视觉相似组内单个条目的展示与保护视图；DedupItem 复用 031 的受保护与合并信息。
 type VisualDedupItem struct {
 	DedupItem
-	Similarity  float64
-	PixelWidth  int
-	PixelHeight int
+	Similarity              float64
+	PixelWidth, PixelHeight int
 }
 
-// PixelArea 用于推荐保留顺序的分辨率比较。
 func (v VisualDedupItem) PixelArea() int64 {
 	return int64(max(0, v.PixelWidth)) * int64(max(0, v.PixelHeight))
 }
 
-// VisualDedupGroup 是一组视觉相似的资产库条目；绝不自动删除，仅逐组由用户选择。
-type VisualDedupGroup struct {
-	Key                string
-	Items              []VisualDedupItem
-	RecommendedKeepUID string
-	KeepLockedUID      string
-	ProtectedOnly      bool
-	MinSimilarity      float64
-}
-
-// VisualDedupScanResult 是一次视觉相似扫描的汇总；ImageGroups 与 ModelGroups 严格分离。
-type VisualDedupScanResult struct {
-	ImageGroups []VisualDedupGroup
-	ModelGroups []VisualDedupGroup
-	// Indexed / Total 是资产库图片的视觉索引真实进度：Indexed 为已建立图片向量的张数。
-	Indexed   int
-	Total     int
-	Threshold float64
-	Running   bool
-	CanIndex  bool
-}
-
-// IgnoredDuplicatePair 是已忽略相似对的管理视图（含当前标题，便于撤销时辨认）。
-type IgnoredDuplicatePair struct {
-	Key     string
-	AUID    string
-	BUID    string
-	ATitle  string
-	BTitle  string
-	AExists bool
-	BExists bool
-}
-
-// VisualPairLinkResult 是「保留两份并关联」的结果。
-type VisualPairLinkResult struct {
-	Status  string
-	Message string
-	FromUID string
-	ToUID   string
-	Ignored bool
-}
-
-type visualDedupCandidate struct {
-	item model.AssetItem
-	dbID int64
-	vec  []float32
-}
-
-type visualDedupEdge struct {
-	i, j  int
-	score float64
-}
+type (
+	VisualDedupGroup struct {
+		Key                               string
+		Items                             []VisualDedupItem
+		RecommendedKeepUID, KeepLockedUID string
+		ProtectedOnly                     bool
+		MinSimilarity                     float64
+	}
+	VisualDedupScanResult struct {
+		ImageGroups, ModelGroups []VisualDedupGroup
+		Indexed, Total           int
+		Threshold                float64
+		Running, CanIndex        bool
+	}
+	IgnoredDuplicatePair struct {
+		Key, AUID, BUID, ATitle, BTitle string
+		AExists, BExists                bool
+	}
+	VisualPairLinkResult struct {
+		Status, Message, FromUID, ToUID string
+		Ignored                         bool
+	}
+	visualDedupCandidate struct {
+		item model.AssetItem
+		dbID int64
+		vec  []float32
+	}
+	visualDedupEdge struct {
+		i, j  int
+		score float64
+	}
+)
 
 var visualDedupModelExts = []string{"blend", "glb", "gltf", "obj", "stl", "fbx", "ply", "3mf", "dae"}
 
@@ -97,7 +70,6 @@ func visualDedupExtIsModel(ext string) bool {
 	clean := strings.TrimPrefix(strings.ToLower(trim(ext)), ".")
 	return slices.Contains(visualDedupModelExts, clean)
 }
-
 func visualDedupExtIsLossless(ext string) bool {
 	switch strings.TrimPrefix(strings.ToLower(trim(ext)), ".") {
 	case "png", "tiff", "tif", "webp", "bmp":
@@ -105,7 +77,6 @@ func visualDedupExtIsLossless(ext string) bool {
 	}
 	return false
 }
-
 func normalizeVisualDedupThreshold(th float64) (float32, error) {
 	if th <= 0 {
 		return visualDedupDefaultThreshold, nil
@@ -117,30 +88,12 @@ func normalizeVisualDedupThreshold(th float64) (float32, error) {
 	}
 	return 0, fmt.Errorf("无效的视觉相似度阈值 %v（只支持严格 0.95 / 标准 0.92 / 宽松 0.88）", th)
 }
-
 func (s *LibraryStore) isVisualDedupAssetItem(item model.AssetItem) bool {
-	if item.Space != model.ItemSpaceMount {
-		return false
-	}
-	if item.FileHealth.Missing {
-		return false
-	}
-	if s.IsCollectionBoundItem(item) || s.IsScreenshotItem(item) {
-		return false
-	}
-	return true
+	return item.Space == model.ItemSpaceMount && !item.FileHealth.Missing && s.personalItem(item)
 }
-
-// visualDedupDuplicateShas 返回已被 031 精确重复覆盖（同 sha256 出现 >= 2 次）的 sha256 集合，
-// 这些同内容副本不重复出现在视觉相似组里。
 func (s *LibraryStore) visualDedupDuplicateShas() (map[string]bool, error) {
 	out := make(map[string]bool, 4)
-	rows, err := s.dbQuery(`SELECT i.sha256 FROM items i JOIN mounts m ON m.id = i.mount_id
-		WHERE i.deleted_at IS NULL AND i.missing = 0 AND i.space = 'mount'
-		  AND i.sha256 IS NOT NULL AND i.sha256 <> ''
-		  AND m.kind NOT IN (?, ?)
-		GROUP BY i.sha256 HAVING COUNT(*) >= 2`,
-		string(model.MountKindSystemScreenshots), string(model.MountKindSystemCollections))
+	rows, err := s.dbQuery(`SELECT i.sha256 `+dedupMountWhere+` AND i.sha256 IS NOT NULL AND i.sha256 <> '' GROUP BY i.sha256 HAVING COUNT(*) >= 2`, dedupMountArgs()...)
 	if err != nil {
 		return nil, fmt.Errorf("读取精确重复 sha256 集合失败: %w", err)
 	}
@@ -151,23 +104,16 @@ func (s *LibraryStore) visualDedupDuplicateShas() (map[string]bool, error) {
 	}
 	return out, nil
 }
-
-// ScanVisualDuplicates 扫描资产库视觉相似图与 3D 建模外观近似组：
-// 阈值默认 0.92，支持严格 0.95 / 标准 0.92 / 宽松 0.88；连通分量 + 单组上限防滚雪球误聚。
 func (s *LibraryStore) ScanVisualDuplicates(threshold float64) (result VisualDedupScanResult, err error) {
 	defer catchErr(&err)
 	guardf(s == nil || s.db == nil, "数据库未打开，无法扫描视觉相似图")
-	th, err := normalizeVisualDedupThreshold(threshold)
-	check(err)
+	th := must(normalizeVisualDedupThreshold(threshold))
 	result.Threshold = float64(th)
 	result.ImageGroups = make([]VisualDedupGroup, 0, 4)
 	result.ModelGroups = make([]VisualDedupGroup, 0, 2)
-	ignored, err := s.loadIgnoredPairKeys()
-	check(err)
-	dupShas, err := s.visualDedupDuplicateShas()
-	check(err)
-	usage := s.dedupUsage()
-	snap := s.EmbeddingSnapshot()
+	ignored := must(s.loadIgnoredPairKeys())
+	dupShas := must(s.visualDedupDuplicateShas())
+	usage, snap := s.dedupUsage(), s.EmbeddingSnapshot()
 	images, models := make([]visualDedupCandidate, 0, 16), make([]visualDedupCandidate, 0, 8)
 	for _, item := range s.baseItems {
 		if !s.isVisualDedupAssetItem(item) {
@@ -195,7 +141,6 @@ func (s *LibraryStore) ScanVisualDuplicates(threshold float64) (result VisualDed
 			continue
 		}
 		if sha := trim(item.Sha256); sha != "" && dupShas[sha] {
-			// 已归属 031 精确重复组的同内容副本不重复打扰。
 			continue
 		}
 		cand := visualDedupCandidate{item: item, dbID: dbID, vec: vec}
@@ -208,45 +153,239 @@ func (s *LibraryStore) ScanVisualDuplicates(threshold float64) (result VisualDed
 	result.ImageGroups = s.buildVisualGroups(images, th, ignored, usage, snap)
 	result.ModelGroups = s.buildVisualGroups(models, th, ignored, usage, snap)
 	var running bool
-	doLock(&s.embedMu, func() { running = len(s.embedInflight) > 0 })
+	doLock(&s.embedMu, func() {
+		running = len(s.embedInflight) > 0
+	})
 	result.Running = running
 	result.CanIndex = !s.IsLibraryReadOnly && !s.IsLibraryDisconnected && result.Indexed < result.Total
 	return result, nil
 }
-
+func dotFloat32(a, b []float32) float64 {
+	n := min(len(a), len(b))
+	a, b = a[:n:n], b[:n:n]
+	var s0, s1, s2, s3 float32
+	k := 0
+	for ; k+3 < n; k += 4 {
+		s0 += a[k] * b[k]
+		s1 += a[k+1] * b[k+1]
+		s2 += a[k+2] * b[k+2]
+		s3 += a[k+3] * b[k+3]
+	}
+	sum := float64(s0+s1) + float64(s2+s3)
+	for ; k < n; k++ {
+		sum += float64(a[k]) * float64(b[k])
+	}
+	return sum
+}
+func dot4x4Int8(q0, q1, q2, q3, r0, r1, r2, r3 []int8) (res [16]int32) {
+	n := len(q0)
+	q0, q1, q2, q3 = q0[:n:n], q1[:n:n], q2[:n:n], q3[:n:n]
+	r0, r1, r2, r3 = r0[:n:n], r1[:n:n], r2[:n:n], r3[:n:n]
+	var c00, c01, c02, c03 int32
+	var c10, c11, c12, c13 int32
+	var c20, c21, c22, c23 int32
+	var c30, c31, c32, c33 int32
+	for k := 0; k < n; k++ {
+		a0, a1, a2, a3 := int32(q0[k]), int32(q1[k]), int32(q2[k]), int32(q3[k])
+		b0, b1, b2, b3 := int32(r0[k]), int32(r1[k]), int32(r2[k]), int32(r3[k])
+		c00 += a0 * b0
+		c01 += a0 * b1
+		c02 += a0 * b2
+		c03 += a0 * b3
+		c10 += a1 * b0
+		c11 += a1 * b1
+		c12 += a1 * b2
+		c13 += a1 * b3
+		c20 += a2 * b0
+		c21 += a2 * b1
+		c22 += a2 * b2
+		c23 += a2 * b3
+		c30 += a3 * b0
+		c31 += a3 * b1
+		c32 += a3 * b2
+		c33 += a3 * b3
+	}
+	return [16]int32{c00, c01, c02, c03, c10, c11, c12, c13, c20, c21, c22, c23, c30, c31, c32, c33}
+}
+func dot1Int8(a, b []int8) int32 {
+	n := len(a)
+	a, b = a[:n:n], b[:n:n]
+	var s0, s1, s2, s3 int32
+	k := 0
+	for ; k+3 < n; k += 4 {
+		s0 += int32(a[k]) * int32(b[k])
+		s1 += int32(a[k+1]) * int32(b[k+1])
+		s2 += int32(a[k+2]) * int32(b[k+2])
+		s3 += int32(a[k+3]) * int32(b[k+3])
+	}
+	s := s0 + s1 + s2 + s3
+	for ; k < n; k++ {
+		s += int32(a[k]) * int32(b[k])
+	}
+	return s
+}
+func quantizeVisualCandidates(cands []visualDedupCandidate) (flat []int8, scales []float32, dim int, ok bool) {
+	n := len(cands)
+	if n < 2 || len(cands[0].vec) == 0 {
+		return nil, nil, 0, false
+	}
+	dim = len(cands[0].vec)
+	for i := 1; i < n; i++ {
+		if len(cands[i].vec) != dim {
+			return nil, nil, 0, false
+		}
+	}
+	flat = make([]int8, n*dim)
+	scales = make([]float32, n)
+	for i, c := range cands {
+		var maxAbs float32
+		for _, v := range c.vec {
+			if v < 0 {
+				v = -v
+			}
+			if v > maxAbs {
+				maxAbs = v
+			}
+		}
+		if maxAbs <= 0 {
+			continue
+		}
+		scales[i] = maxAbs / 127.0
+		inv, dst := 127.0/maxAbs, flat[i*dim:(i+1)*dim]
+		for k, v := range c.vec {
+			q := int32(math.Round(float64(v * inv)))
+			if q > 127 {
+				q = 127
+			} else if q < -127 {
+				q = -127
+			}
+			dst[k] = int8(q)
+		}
+	}
+	return flat, scales, dim, true
+}
 func (s *LibraryStore) buildVisualGroups(cands []visualDedupCandidate, threshold float32, ignored map[string]bool, usage dedupUsage, snap *EmbeddingIndexSnapshot) []VisualDedupGroup {
-	out := make([]VisualDedupGroup, 0, 4)
-	if len(cands) < 2 || snap == nil {
+	out, n := make([]VisualDedupGroup, 0, 4), len(cands)
+	if n < 2 || snap == nil {
 		return out
 	}
-	byDBID := make(map[int64]int, len(cands))
-	for i, cand := range cands {
-		byDBID[cand.dbID] = i
+	shas := make([]string, n)
+	for i := range cands {
+		shas[i] = trim(cands[i].item.Sha256)
 	}
-	allow := func(id int64) bool {
-		_, ok := byDBID[id]
-		return ok
+	th64 := float64(threshold)
+	checkPair := func(i, j int, outEdges *[]visualDedupEdge) {
+		if shas[i] != "" && shas[i] == shas[j] {
+			return
+		}
+		score := dotFloat32(cands[i].vec, cands[j].vec)
+		if score < th64 {
+			return
+		}
+		if len(ignored) > 0 && ignored[ignoredPairKey(cands[i].item.UID, cands[j].item.UID)] {
+			return
+		}
+		*outEdges = append(*outEdges, visualDedupEdge{i: i, j: j, score: score})
 	}
-	edges := make([]visualDedupEdge, 0, len(cands)*2)
-	for i, cand := range cands {
-		hits := snap.SearchSimilarFiltered(EmbeddingSpaceImage, SwiftImageEmbeddingModelKey, cand.vec, len(cands), cand.dbID, allow)
-		for _, hit := range hits {
-			j, ok := byDBID[hit.ItemID]
-			if !ok || j <= i {
-				continue
+	var edges []visualDedupEdge
+	if flat, scales, dim, ok := quantizeVisualCandidates(cands); ok {
+		preMargin := threshold - 0.03
+		scanBlock4 := func(i0 int, local *[]visualDedupEdge) {
+			iEnd := min(i0+4, n)
+			for a := i0; a < iEnd; a++ {
+				if scales[a] <= 0 {
+					continue
+				}
+				lim, qa := preMargin/scales[a], flat[a*dim:(a+1)*dim]
+				for b := a + 1; b < iEnd; b++ {
+					if float32(dot1Int8(qa, flat[b*dim:(b+1)*dim]))*scales[b] >= lim {
+						checkPair(a, b, local)
+					}
+				}
 			}
-			score := float64(hit.Score)
-			if score < float64(threshold) {
-				continue
+			if i0+4 > n {
+				return
 			}
-			// 防御性双保险：同非空 sha256 的精确重复对绝不出现在视觉相似组里。
-			if sa, sb := trim(cands[i].item.Sha256), trim(cands[j].item.Sha256); sa != "" && sa == sb {
-				continue
+			q0, q1, q2, q3 := flat[i0*dim:(i0+1)*dim], flat[(i0+1)*dim:(i0+2)*dim], flat[(i0+2)*dim:(i0+3)*dim], flat[(i0+3)*dim:(i0+4)*dim]
+			var lims [4]float32
+			for a := range 4 {
+				if scales[i0+a] > 0 {
+					lims[a] = preMargin / scales[i0+a]
+				} else {
+					lims[a] = math.MaxFloat32
+				}
 			}
-			if ignored[ignoredPairKey(cands[i].item.UID, cands[j].item.UID)] {
-				continue
+			j := i0 + 4
+			for ; j+3 < n; j += 4 {
+				b := j * dim
+				c := dot4x4Int8(q0, q1, q2, q3, flat[b:b+dim], flat[b+dim:b+2*dim], flat[b+2*dim:b+3*dim], flat[b+3*dim:b+4*dim])
+				sj0, sj1, sj2, sj3 := scales[j], scales[j+1], scales[j+2], scales[j+3]
+				for a := range 4 {
+					lim, base := lims[a], a*4
+					if float32(c[base])*sj0 >= lim {
+						checkPair(i0+a, j, local)
+					}
+					if float32(c[base+1])*sj1 >= lim {
+						checkPair(i0+a, j+1, local)
+					}
+					if float32(c[base+2])*sj2 >= lim {
+						checkPair(i0+a, j+2, local)
+					}
+					if float32(c[base+3])*sj3 >= lim {
+						checkPair(i0+a, j+3, local)
+					}
+				}
 			}
-			edges = append(edges, visualDedupEdge{i: i, j: j, score: score})
+			for ; j < n; j++ {
+				rj, sj := flat[j*dim:(j+1)*dim], scales[j]
+				for a := range 4 {
+					if float32(dot1Int8(flat[(i0+a)*dim:(i0+a+1)*dim], rj))*sj >= lims[a] {
+						checkPair(i0+a, j, local)
+					}
+				}
+			}
+		}
+		workers := 1
+		if n >= 64 {
+			workers = min(max(1, runtime.GOMAXPROCS(0)), 16)
+		}
+		if workers == 1 {
+			edges = make([]visualDedupEdge, 0, min(n*2, 128))
+			for i0 := 0; i0 < n-1; i0 += 4 {
+				scanBlock4(i0, &edges)
+			}
+		} else {
+			partials := make([][]visualDedupEdge, workers)
+			var wg sync.WaitGroup
+			for w := range workers {
+				wg.Add(1)
+				go func(slot int) {
+					defer wg.Done()
+					local := make([]visualDedupEdge, 0, 16)
+					for i0 := slot * 4; i0 < n-1; i0 += workers * 4 {
+						scanBlock4(i0, &local)
+					}
+					partials[slot] = local
+				}(w)
+			}
+			wg.Wait()
+			total := 0
+			for _, p := range partials {
+				total += len(p)
+			}
+			edges = make([]visualDedupEdge, 0, total)
+			for _, p := range partials {
+				edges = append(edges, p...)
+			}
+		}
+	} else {
+		edges = make([]visualDedupEdge, 0, min(n*2, 128))
+		for i := 0; i < n-1; i++ {
+			for j := i + 1; j < n; j++ {
+				if len(cands[i].vec) == len(cands[j].vec) {
+					checkPair(i, j, &edges)
+				}
+			}
 		}
 	}
 	if len(edges) == 0 {
@@ -261,8 +400,8 @@ func (s *LibraryStore) buildVisualGroups(cands []visualDedupCandidate, threshold
 		}
 		return edges[a].j < edges[b].j
 	})
-	parent, members := make([]int, len(cands)), make([][]int, len(cands))
-	for i := range len(cands) {
+	parent, members := make([]int, n), make([][]int, n)
+	for i := range n {
 		parent[i], members[i] = i, []int{i}
 	}
 	var find func(int) int
@@ -281,11 +420,12 @@ func (s *LibraryStore) buildVisualGroups(cands []visualDedupCandidate, threshold
 		if len(members[ra])+len(members[rb]) > visualDedupMaxGroupSize {
 			return -1
 		}
-		// 已被用户忽略的任一对都不能重新落进同一个视觉相似组。
-		for _, ma := range members[ra] {
-			for _, mb := range members[rb] {
-				if ignored[ignoredPairKey(cands[ma].item.UID, cands[mb].item.UID)] {
-					return -1
+		if len(ignored) > 0 {
+			for _, ma := range members[ra] {
+				for _, mb := range members[rb] {
+					if ignored[ignoredPairKey(cands[ma].item.UID, cands[mb].item.UID)] {
+						return -1
+					}
 				}
 			}
 		}
@@ -297,7 +437,7 @@ func (s *LibraryStore) buildVisualGroups(cands []visualDedupCandidate, threshold
 		members[rb] = nil
 		return ra
 	}
-	edgeMin := make(map[int]float64, len(cands))
+	edgeMin := make(map[int]float64, len(edges))
 	for _, edge := range edges {
 		root := canonUnion(edge.i, edge.j)
 		if root < 0 {
@@ -307,7 +447,6 @@ func (s *LibraryStore) buildVisualGroups(cands []visualDedupCandidate, threshold
 			edgeMin[root] = edge.score
 		}
 	}
-	// 合并后每个根重新汇总其内部最小连边相似度，避免跨根合并时丢失另一侧值。
 	for _, edge := range edges {
 		ri, rj := find(edge.i), find(edge.j)
 		if ri == rj {
@@ -316,46 +455,43 @@ func (s *LibraryStore) buildVisualGroups(cands []visualDedupCandidate, threshold
 			}
 		}
 	}
-	for i := range len(cands) {
+	for i := range n {
 		if find(i) != i || len(members[i]) < 2 {
 			continue
 		}
-		memberSet := make(map[int]bool, len(members[i]))
-		uidList := make([]string, 0, len(members[i]))
-		for _, m := range members[i] {
-			memberSet[m] = true
-			uidList = append(uidList, cands[m].item.UID)
+		mems := members[i]
+		uidList, uidIdx := make([]string, 0, len(mems)), make(map[string]int, len(mems))
+		for _, m := range mems {
+			uid := cands[m].item.UID
+			uidList, uidIdx[uid] = append(uidList, uid), m
 		}
-		sort.Slice(uidList, func(a, b int) bool { return strings.Compare(uidList[a], uidList[b]) < 0 })
-		group := VisualDedupGroup{Key: strings.Join(uidList, "|"), MinSimilarity: edgeMin[i]}
-		group.Items = make([]VisualDedupItem, 0, len(members[i]))
-		// 组内条目与推荐保留项的点积相似度用于并排对照展示。
-		for _, m := range members[i] {
-			view := VisualDedupItem{
-				DedupItem:  s.buildDedupItem(cands[m].item, usage),
-				PixelWidth: cands[m].item.PixelWidth, PixelHeight: cands[m].item.PixelHeight,
-			}
-			group.Items = append(group.Items, view)
+		slices.Sort(uidList)
+		group := VisualDedupGroup{Key: strings.Join(uidList, "|"), MinSimilarity: edgeMin[i], Items: make([]VisualDedupItem, 0, len(mems))}
+		for _, m := range mems {
+			group.Items = append(group.Items, VisualDedupItem{DedupItem: s.buildDedupItem(cands[m].item, usage), PixelWidth: cands[m].item.PixelWidth, PixelHeight: cands[m].item.PixelHeight})
 		}
 		slices.SortStableFunc(group.Items, visualDedupKeepRank)
 		group.RecommendedKeepUID = group.Items[0].Item.UID
-		protected := make([]string, 0, len(group.Items))
+		protectedCount, lockedUID := 0, ""
 		for _, view := range group.Items {
 			if view.Protected {
-				protected = append(protected, view.Item.UID)
+				protectedCount++
+				lockedUID = view.Item.UID
 			}
 		}
-		group.ProtectedOnly = len(protected) == len(group.Items)
-		if len(protected) == 1 {
-			group.KeepLockedUID = protected[0]
+		group.ProtectedOnly = protectedCount == len(group.Items)
+		if protectedCount == 1 {
+			group.KeepLockedUID = lockedUID
 		}
-		// 把条目的相似度相对推荐保留项补全（与推荐保留项本身记 100%）。
+		keepVec := cands[uidIdx[group.RecommendedKeepUID]].vec
 		for k := range group.Items {
 			if group.Items[k].Item.UID == group.RecommendedKeepUID {
 				group.Items[k].Similarity = 1
 				continue
 			}
-			group.Items[k].Similarity = visualDedupDot(snap, group.RecommendedKeepUID, group.Items[k].Item.UID, dbIDsByUID(cands))
+			if mIdx, ok := uidIdx[group.Items[k].Item.UID]; ok && len(keepVec) == len(cands[mIdx].vec) {
+				group.Items[k].Similarity = dotFloat32(keepVec, cands[mIdx].vec)
+			}
 		}
 		out = append(out, group)
 	}
@@ -370,47 +506,11 @@ func (s *LibraryStore) buildVisualGroups(cands []visualDedupCandidate, threshold
 	})
 	return out
 }
-
-func dbIDsByUID(cands []visualDedupCandidate) map[string]int64 {
-	out := make(map[string]int64, len(cands))
-	for _, c := range cands {
-		out[c.item.UID] = c.dbID
-	}
-	return out
-}
-
-// visualDedupDot 读取两枚图片向量的点积相似度（快照内无锁只读）。
-func visualDedupDot(snap *EmbeddingIndexSnapshot, uidA, uidB string, dbIDs map[string]int64) float64 {
-	aID, okA := dbIDs[uidA]
-	bID, okB := dbIDs[uidB]
-	if !okA || !okB || snap == nil {
-		return 0
-	}
-	vecA, ok := snap.VectorFor(EmbeddingSpaceImage, SwiftImageEmbeddingModelKey, aID)
-	if !ok || len(vecA) == 0 {
-		return 0
-	}
-	var sum float64
-	vecB, ok := snap.VectorFor(EmbeddingSpaceImage, SwiftImageEmbeddingModelKey, bID)
-	if !ok || len(vecB) != len(vecA) {
-		return 0
-	}
-	for i, v := range vecA {
-		sum += float64(v) * float64(vecB[i])
-	}
-	return sum
-}
-
-// visualDedupKeepRank 实现 032 推荐保留顺序：
-// 资产树精选在用 > 受保护（只读/离线） > 像素分辨率更高 > 无损/原格式偏好 > 字节体积更大 > 最早入库。
 func visualDedupKeepRank(a, b VisualDedupItem) int {
-	flag := func(v bool) int { return pick(v, 1, 0) }
-	for _, cmp := range []int{
-		flag(b.TreePinned) - flag(a.TreePinned),
-		flag(b.Protected) - flag(a.Protected),
-		pick(b.PixelArea() > a.PixelArea(), 1, 0) - pick(a.PixelArea() > b.PixelArea(), 1, 0),
-		flag(visualDedupExtIsLossless(b.Item.Ext)) - flag(visualDedupExtIsLossless(a.Item.Ext)),
-	} {
+	flag := func(v bool) int {
+		return pick(v, 1, 0)
+	}
+	for _, cmp := range []int{flag(b.TreePinned) - flag(a.TreePinned), flag(b.Protected) - flag(a.Protected), pick(b.PixelArea() > a.PixelArea(), 1, 0) - pick(a.PixelArea() > b.PixelArea(), 1, 0), flag(visualDedupExtIsLossless(b.Item.Ext)) - flag(visualDedupExtIsLossless(a.Item.Ext))} {
 		if cmp != 0 {
 			return cmp
 		}
@@ -423,9 +523,6 @@ func visualDedupKeepRank(a, b VisualDedupItem) int {
 	}
 	return strings.Compare(a.Item.UID, b.Item.UID)
 }
-
-// ---- 已忽略相似对持久化（meta 表键 dedup_ignored_pairs_v1，原子读写、不升 V8） ----
-
 func ignoredPairKey(uidA, uidB string) string {
 	a, b := trim(uidA), trim(uidB)
 	if a == "" || b == "" || a == b {
@@ -436,7 +533,6 @@ func ignoredPairKey(uidA, uidB string) string {
 	}
 	return a + "|" + b
 }
-
 func splitIgnoredPairKey(key string) (string, string) {
 	parts := strings.Split(trim(key), "|")
 	if len(parts) != 2 {
@@ -448,7 +544,6 @@ func splitIgnoredPairKey(key string) (string, string) {
 	}
 	return strings.Split(norm, "|")[0], strings.Split(norm, "|")[1]
 }
-
 func sortedIgnoredPairKeys(keys map[string]bool) []string {
 	out := make([]string, 0, len(keys))
 	for key, on := range keys {
@@ -456,19 +551,19 @@ func sortedIgnoredPairKeys(keys map[string]bool) []string {
 			out = append(out, key)
 		}
 	}
-	sort.Slice(out, func(a, b int) bool { return strings.Compare(out[a], out[b]) < 0 })
+	sort.Slice(out, func(a, b int) bool {
+		return strings.Compare(out[a], out[b]) < 0
+	})
 	return out
 }
-
-func (s *LibraryStore) loadIgnoredPairKeys() (map[string]bool, error) {
+func (s *LibraryStore) loadIgnoredPairKeys() (_ map[string]bool, err error) {
+	defer catchErr(&err)
 	out := make(map[string]bool, 8)
 	if s == nil || s.db == nil {
 		return out, nil
 	}
 	rows, err := s.dbQuery(`SELECT value FROM meta WHERE key = ?`, DedupIgnoredPairsMetaKey)
-	if err != nil {
-		return nil, fmt.Errorf("读取已忽略相似对失败: %w", err)
-	}
+	checkf(err, "读取已忽略相似对失败")
 	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
 		return out, nil
 	}
@@ -477,9 +572,7 @@ func (s *LibraryStore) loadIgnoredPairKeys() (map[string]bool, error) {
 		return out, nil
 	}
 	var list []string
-	if jErr := json.Unmarshal([]byte(raw), &list); jErr != nil {
-		return nil, fmt.Errorf("已忽略相似对 JSON 已损坏（meta[%s]）: %w", DedupIgnoredPairsMetaKey, jErr)
-	}
+	checkf(json.Unmarshal([]byte(raw), &list), "已忽略相似对 JSON 已损坏（meta[%s]）", DedupIgnoredPairsMetaKey)
 	for _, key := range list {
 		a, b := splitIgnoredPairKey(key)
 		if norm := ignoredPairKey(a, b); norm != "" {
@@ -488,7 +581,6 @@ func (s *LibraryStore) loadIgnoredPairKeys() (map[string]bool, error) {
 	}
 	return out, nil
 }
-
 func (s *LibraryStore) ignoredPairsMetaStatement(keys map[string]bool) (sqlite.Statement, error) {
 	data, err := json.Marshal(sortedIgnoredPairKeys(keys))
 	if err != nil {
@@ -496,8 +588,6 @@ func (s *LibraryStore) ignoredPairsMetaStatement(keys map[string]bool) (sqlite.S
 	}
 	return stmt(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)`, DedupIgnoredPairsMetaKey, string(data)), nil
 }
-
-// IgnoreDuplicatePair 把这一对记为「不是重复」永久忽略：下次重扫不再出现，可撤销。
 func (s *LibraryStore) IgnoreDuplicatePair(uidA, uidB string) (err error) {
 	defer catchErr(&err)
 	check(s.requireDBWritable("忽略视觉相似对"))
@@ -509,41 +599,30 @@ func (s *LibraryStore) IgnoreDuplicatePair(uidA, uidB string) (err error) {
 	guardf(s.IsCollectionBoundItem(a) || s.IsScreenshotItem(a) || s.IsCollectionBoundItem(b) || s.IsScreenshotItem(b), "收藏夹或截屏不参与去重")
 	key := ignoredPairKey(a.UID, b.UID)
 	guardf(key == "", "相似对规范键无效")
-	keys, lerr := s.loadIgnoredPairKeys()
-	check(lerr)
+	keys := must(s.loadIgnoredPairKeys())
 	keys[key] = true
-	stm, serr := s.ignoredPairsMetaStatement(keys)
-	check(serr)
-	_, txErr := s.dbTx([]sqlite.Statement{stm})
-	check(txErr)
+	stm := must(s.ignoredPairsMetaStatement(keys))
+	_ = must(s.dbTx([]sqlite.Statement{stm}))
 	return nil
 }
-
-// UnignoreDuplicatePair 撤销已忽略相似对，撤销后重新扫描会重新检出。
 func (s *LibraryStore) UnignoreDuplicatePair(uidA, uidB string) (err error) {
 	defer catchErr(&err)
 	check(s.requireDBWritable("撤销忽略视觉相似对"))
 	key := ignoredPairKey(uidA, uidB)
 	guardf(key == "", "相似对规范键无效")
-	keys, lerr := s.loadIgnoredPairKeys()
-	check(lerr)
+	keys := must(s.loadIgnoredPairKeys())
 	if !keys[key] {
 		return nil
 	}
 	delete(keys, key)
-	stm, serr := s.ignoredPairsMetaStatement(keys)
-	check(serr)
-	_, txErr := s.dbTx([]sqlite.Statement{stm})
-	check(txErr)
+	stm := must(s.ignoredPairsMetaStatement(keys))
+	_ = must(s.dbTx([]sqlite.Statement{stm}))
 	return nil
 }
-
-// ListIgnoredDuplicatePairs 列出全部已忽略相似对（排序稳定），供界面查看并撤销。
 func (s *LibraryStore) ListIgnoredDuplicatePairs() (pairs []IgnoredDuplicatePair, err error) {
 	defer catchErr(&err)
 	guardf(s == nil || s.db == nil, "数据库未打开，无法读取已忽略相似对")
-	keys, lerr := s.loadIgnoredPairKeys()
-	check(lerr)
+	keys := must(s.loadIgnoredPairKeys())
 	ordered := sortedIgnoredPairKeys(keys)
 	pairs = make([]IgnoredDuplicatePair, 0, len(ordered))
 	for _, key := range ordered {
@@ -559,9 +638,6 @@ func (s *LibraryStore) ListIgnoredDuplicatePairs() (pairs []IgnoredDuplicatePair
 	}
 	return pairs, nil
 }
-
-// LinkVisualPairAsRelated 是「留作关联（改版参考）」：不删任何文件，
-// 写入 item_relations(from_uid=后者, to_uid=前者, kind='derived_from') 并加入忽略列表避免反复提醒。
 func (s *LibraryStore) LinkVisualPairAsRelated(keepID, otherID string) (result VisualPairLinkResult, err error) {
 	defer catchErr(&err)
 	check(s.requireDBWritable("保留两份并关联"))
@@ -575,24 +651,19 @@ func (s *LibraryStore) LinkVisualPairAsRelated(keepID, otherID string) (result V
 	toUID, okTo := identity.ParseULID(keep.UID)
 	guardf(!okFrom || !okTo, "留作关联的条目 uid 格式非法")
 	guardf(fromUID == toUID, "不能将条目与自身建立血缘关联")
-	keys, lerr := s.loadIgnoredPairKeys()
-	check(lerr)
+	keys := must(s.loadIgnoredPairKeys())
 	key := ignoredPairKey(keep.UID, other.UID)
 	guardf(key == "", "相似对规范键无效")
 	keys[key] = true
-	metaStm, serr := s.ignoredPairsMetaStatement(keys)
-	check(serr)
+	metaStm := must(s.ignoredPairsMetaStatement(keys))
 	nowMs := s.nowFn().UnixMilli()
 	relStm := stmt(`INSERT OR IGNORE INTO item_relations (from_uid, to_uid, kind, created_at) VALUES (?, ?, ?, ?)`, fromUID, toUID, string(model.RelationDerivedFrom), nowMs)
-	_, txErr := s.dbTx([]sqlite.Statement{relStm, metaStm})
-	check(txErr)
+	_ = must(s.dbTx([]sqlite.Statement{relStm, metaStm}))
 	result.Status = "linked"
 	result.Message = fmt.Sprintf("已保留两份并记录为改版参考关联（未删除任何文件，也不再重复提醒）")
 	result.FromUID, result.ToUID, result.Ignored = fromUID, toUID, true
 	return result, nil
 }
-
-// VisualIndexProgress 返回资产库图片视觉索引真实进度：已建立图片向量的张数 / 资产库图片总张数。
 func (s *LibraryStore) VisualIndexProgress() (indexed, total int, err error) {
 	defer catchErr(&err)
 	guardf(s == nil || s.db == nil, "数据库未打开，无法统计视觉索引")
@@ -611,9 +682,6 @@ func (s *LibraryStore) VisualIndexProgress() (indexed, total int, err error) {
 	}
 	return indexed, total, nil
 }
-
-// CountTotalDuplicateGroups 汇总侧栏角标：已知 sha256 精确重复组 + 默认阈值 0.92 下的视觉相似图片组。
-// 全程不触盘计算哈希，适合启动与刷新期轻量调用。
 func (s *LibraryStore) CountTotalDuplicateGroups() int {
 	total := s.CountKnownDuplicateGroups()
 	if s == nil || s.db == nil {
@@ -624,9 +692,6 @@ func (s *LibraryStore) CountTotalDuplicateGroups() int {
 	}
 	return total
 }
-
-// RequestVisualEmbeddingIndex 校验可写并返回尚未建立图片向量的资产库图片张数；
-// 后台嵌入队列仍由界面层 pumpEmbeddings 按 pace 节流领取，不伪造任何向量结果。
 func (s *LibraryStore) RequestVisualEmbeddingIndex() (pending int, err error) {
 	defer catchErr(&err)
 	check(s.requireDBWritable("补充视觉索引"))

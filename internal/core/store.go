@@ -68,6 +68,11 @@ type (
 		mountsByID                                              map[int64]*model.Mount
 		mountsByUID                                             map[string]*model.Mount
 		searchCache, filterViewCache                            map[string][]model.AssetItem
+		searchIdxCache                                          map[string][]int
+		tagCacheMu                                              sync.RWMutex
+		tagCatalogCache                                         TagCatalog
+		tagCatalogRev                                           int64
+		tagCatalogValid                                         bool
 		tagCountsCache                                          []model.TagCount
 		tagCountsRev, statsRev                                  int64
 		untaggedCountCache                                      int
@@ -180,7 +185,6 @@ func (u UnconfiguredUpdateService) Download(context.Context, UpdateInfo, func(in
 	return "", ErrUpdateFeedNotConfigured
 }
 func (u UnconfiguredUpdateService) Install(string) error { return ErrUpdateFeedNotConfigured }
-
 func resetMap[K comparable, V any](m map[K]V, hint int) map[K]V {
 	if m == nil {
 		return make(map[K]V, hint)
@@ -202,7 +206,8 @@ func (s *LibraryStore) bumpItemRevision(id string) int64 {
 func (s *LibraryStore) itemRevision(id string) int64 { return s.itemRevisions[id] }
 func (s *LibraryStore) invalidateSearchCache() {
 	s.searchRevision++
-	s.searchCache, s.filterViewCache, s.excerptCache, s.indexBuiltRev, s.dbIDIndexRev, s.groupIndexRev, s.tagCountsRev, s.statsRev, s.invIndexRev = nil, nil, nil, -1, -1, -1, -1, -1, -1
+	s.searchCache, s.searchIdxCache, s.filterViewCache, s.excerptCache, s.indexBuiltRev, s.dbIDIndexRev, s.groupIndexRev, s.tagCountsRev, s.statsRev, s.invIndexRev = nil, nil, nil, nil, -1, -1, -1, -1, -1, -1
+	s.invalidateTagCatalogCache()
 	s.aiScanCursor, s.aiEmptyScanValid = 0, false
 	s.publishMediaSnapshot()
 }
@@ -220,17 +225,15 @@ func (s *LibraryStore) invalidateAIMetaInMemory(idxs []int, searchChanged bool) 
 			*p = s.searchRevision
 		}
 	}
-	if searchChanged || len(s.searchCache) > 0 {
-		s.searchCache = nil
+	if searchChanged || len(s.searchCache) > 0 || len(s.searchIdxCache) > 0 {
+		s.searchCache, s.searchIdxCache = nil, nil
 	}
 	s.filterViewCache, s.aiEmptyScanValid = nil, false
 }
 func (s *LibraryStore) SetTrashService(trash libfs.TrashService) {
 	s.trash = pick[libfs.TrashService](trash != nil, trash, libfs.SystemTrashService{})
 }
-func (s *LibraryStore) SetClock(now func() time.Time) {
-	s.nowFn = pick(now != nil, now, time.Now)
-}
+func (s *LibraryStore) SetClock(now func() time.Time) { s.nowFn = pick(now != nil, now, time.Now) }
 func (s *LibraryStore) SetLibraryPointerPath(p string) {
 	if s != nil {
 		s.libraryPointerPath = trim(p)
@@ -436,7 +439,6 @@ func (s *LibraryStore) notifyMain(kind model.NoticeKind, text string) {
 func (s *LibraryStore) notifyNotch(kind model.NoticeKind, text string) {
 	s.notify(model.NoticeChannelNotch, kind, text)
 }
-
 func (s *LibraryStore) buildMediaEntry(uid string, item model.AssetItem, mountRoot, mountReal string) MediaEntry {
 	absPath := trim(item.LocalFilePath)
 	if absPath == "" && mountRoot != "" && item.RelativePath != "" {
@@ -556,8 +558,6 @@ type motionKey struct {
 func motionStem(item *model.AssetItem) motionKey {
 	return motionKey{item.MountID, strings.TrimSuffix(item.RelativePath, filepath.Ext(item.RelativePath))}
 }
-
-// 同名只是候选，播放前还要比对照片和视频的 Apple 内容标识。
 func (s *LibraryStore) MotionCandidate(item model.AssetItem) string {
 	if item.Kind != model.AssetKindImage || item.RelativePath == "" || item.FileHealth.Missing || s.IsCollectionBoundItem(item) {
 		return ""
@@ -631,7 +631,6 @@ func resolveRealDir(dir string) string {
 	}
 	return filepath.Clean(dir)
 }
-
 func (s *LibraryStore) rememberCurrentLibrary() {
 	if s != nil && s.libraryPointerPath != "" && s.CurrentLocation != nil {
 		if err := appconfig.SaveLibraryPointer(s.libraryPointerPath, s.CurrentLocation.RootPath, s.nowFn()); err != nil {

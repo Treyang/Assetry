@@ -5,8 +5,7 @@ import { isMountWritable } from '../utils/format'
 import IconSvg from './IconSvg.vue'
 const props = defineProps<{ selectedCount: number; mounts: MountDTO[]; canUndoDelete: boolean; readOnly: boolean; canSetTier: boolean }>()
 const emit = defineEmits<{ work: []; 'batch-add-tag': [tag: string]; 'batch-set-tier': [tier: 'asset' | 'source']; 'batch-move': [targetMountUid: string]; 'batch-delete': []; 'undo-delete': []; 'clear-selection': [] }>()
-const tagOpen = ref(false), tag = ref(''), target = ref('')
-const writableMounts = computed(() => props.mounts.filter((m) => m.kind !== 'system_collections' && isMountWritable(m)))
+const tagOpen = ref(false), tag = ref(''), target = ref(''); const writableMounts = computed(() => props.mounts.filter((m) => m.kind !== 'system_collections' && isMountWritable(m)))
 const submitTag = () => { if (tag.value.trim() && !props.readOnly) { emit('batch-add-tag', tag.value.trim().replace(/^#/, '')); tag.value = ''; tagOpen.value = false } }
 </script>
 <template>

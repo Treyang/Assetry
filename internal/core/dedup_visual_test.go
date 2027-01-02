@@ -5,6 +5,7 @@ import (
 	"assetry/internal/core/model"
 	"fmt"
 	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -497,3 +498,74 @@ func TestVisualDuplicateGroupsNeverEnterBulkSafeMerge(t *testing.T) {
 		t.Fatal("一键去重绝不可删除视觉相似图")
 	}
 }
+
+func benchBuildVisualGroups(b *testing.B, n int) {
+	const dim = 512
+	rng := rand.New(rand.NewSource(7))
+	rows := make(map[int64][]float32, n)
+	cands := make([]visualDedupCandidate, n)
+	baseTime := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < n; i++ {
+		vec := make([]float32, dim)
+		if i > 0 && i%25 == 0 {
+			prev := rows[int64(i)]
+			var norm float64
+			for j := range vec {
+				vec[j] = prev[j]*0.96 + (rng.Float32()*2-1)*0.02
+				norm += float64(vec[j]) * float64(vec[j])
+			}
+			inv := float32(1.0 / math.Sqrt(norm))
+			for j := range vec {
+				vec[j] *= inv
+			}
+		} else {
+			var norm float64
+			for j := range vec {
+				vec[j] = rng.Float32()*2 - 1
+				norm += float64(vec[j]) * float64(vec[j])
+			}
+			inv := float32(1.0 / math.Sqrt(norm))
+			for j := range vec {
+				vec[j] *= inv
+			}
+		}
+		dbID := int64(i + 1)
+		rows[dbID] = vec
+		cands[i] = visualDedupCandidate{
+			item: model.AssetItem{
+				ID:          fmt.Sprintf("a-%d", dbID),
+				UID:         fmt.Sprintf("01JVIS%021d", dbID),
+				Title:       fmt.Sprintf("img-%05d.png", i),
+				Kind:        model.AssetKindImage,
+				Ext:         ".png",
+				Space:       model.ItemSpaceMount,
+				SizeBytes:   int64(1024 + i),
+				PixelWidth:  1920,
+				PixelHeight: 1080,
+				CreatedAt:   baseTime.Add(time.Duration(i) * time.Second),
+			},
+			dbID: dbID,
+			vec:  vec,
+		}
+	}
+	m := testMatrix(EmbeddingSpaceImage, SwiftImageEmbeddingModelKey, rows)
+	snap := &EmbeddingIndexSnapshot{
+		matrices: map[embeddingMatrixKey]*embeddingMatrix{{space: EmbeddingSpaceImage, modelKey: SwiftImageEmbeddingModelKey}: m},
+		imageKey: SwiftImageEmbeddingModelKey,
+		total:    n,
+	}
+	store := NewLibraryStore()
+	usage := dedupUsage{}
+	ignored := map[string]bool{}
+	b.ResetTimer()
+	var sink []VisualDedupGroup
+	for b.Loop() {
+		sink = store.buildVisualGroups(cands, visualDedupDefaultThreshold, ignored, usage, snap)
+	}
+	if len(sink) == 0 {
+		b.Fatal("expected non-empty visual groups")
+	}
+}
+
+func BenchmarkBuildVisualGroups1k(b *testing.B) { benchBuildVisualGroups(b, 1000) }
+func BenchmarkBuildVisualGroups3k(b *testing.B) { benchBuildVisualGroups(b, 3000) }

@@ -6,12 +6,8 @@ import { blurHashToDataUrl, isValidBlurHash } from '../utils/blurhash'
 import { useHeldImage } from '../composables/useHeldImage'
 import { previewImageUrl } from '../utils/format'
 import IconSvg from './IconSvg.vue'
-
-const props = defineProps<{ itemId: string }>()
-const emit = defineEmits<{ select: [itemId: string] }>()
-const expanded = ref(false), items = ref<ItemGroupDTO[]>([]), loading = ref(false), loaded = ref(false), error = ref('')
-let seq = 0, timer = 0, disposed = false
-
+const props = defineProps<{ itemId: string }>(); const emit = defineEmits<{ select: [itemId: string] }>()
+const expanded = ref(false), items = ref<ItemGroupDTO[]>([]), loading = ref(false), loaded = ref(false), error = ref(''); let seq = 0, timer = 0, disposed = false
 const HeldSimilarImage = defineComponent({
   name: 'HeldSimilarImage',
   props: { cover: { type: Object as () => ItemSummaryDTO, required: true } },
@@ -27,29 +23,20 @@ const HeldSimilarImage = defineComponent({
     }
   },
 })
-
 async function load() {
   if (!props.itemId) return
   const cur = ++seq; loading.value = true; error.value = ''
   try { const g = await assetryClient.getSimilarItems({ itemId: props.itemId, space: 'auto', limit: 6 }); if (!disposed && cur === seq) { items.value = g; loaded.value = true } }
-  catch (cause) { if (!disposed && cur === seq) { items.value = []; loaded.value = true; error.value = cause instanceof Error ? cause.message : '相似素材读取失败' } }
-  finally { if (cur === seq) loading.value = false }
+  catch (cause) { if (!disposed && cur === seq) { items.value = []; loaded.value = true; error.value = cause instanceof Error ? cause.message : '相似素材读取失败' } } finally { if (cur === seq) loading.value = false }
 }
-function schedule() {
-  window.clearTimeout(timer); seq++; items.value = []; loaded.value = false; loading.value = false; error.value = ''
-  if (expanded.value && props.itemId) timer = window.setTimeout(() => void load(), 280)
-}
-watch(() => props.itemId, schedule, { immediate: true })
-watch(expanded, schedule)
-onBeforeUnmount(() => { disposed = true; seq++; window.clearTimeout(timer) })
+function schedule() { window.clearTimeout(timer); seq++; items.value = []; loaded.value = false; loading.value = false; error.value = ''; if (expanded.value && props.itemId) timer = window.setTimeout(() => void load(), 280) }
+watch(() => props.itemId, schedule, { immediate: true }); watch(expanded, schedule); onBeforeUnmount(() => { disposed = true; seq++; window.clearTimeout(timer) })
 </script>
 <template>
   <section class="similar-section" aria-label="相似素材">
     <button type="button" class="similar-heading" :aria-expanded="expanded" aria-controls="similar-items-grid" @click="expanded = !expanded"><IconSvg :name="expanded ? 'chevron-down' : 'chevron-right'" /><span>相似素材</span></button>
     <div v-if="expanded" id="similar-items-grid" class="similar-body">
-      <p v-if="loading" class="similar-hint" role="status">正在查找相似素材…</p>
-      <p v-else-if="error" class="similar-error" role="alert">{{ error }}</p>
-      <p v-else-if="loaded && !items.length" class="similar-hint">暂无相似素材</p>
+      <p v-if="loading" class="similar-hint" role="status">正在查找相似素材…</p><p v-else-if="error" class="similar-error" role="alert">{{ error }}</p><p v-else-if="loaded && !items.length" class="similar-hint">暂无相似素材</p>
       <div v-else class="similar-grid"><button v-for="g in items" :key="g.key || g.cover.id" type="button" class="similar-card" :title="g.displayTitle || g.cover.title" @click="emit('select', g.cover.id)"><span class="similar-thumb"><HeldSimilarImage v-if="previewImageUrl(g.cover)" :cover="g.cover" /><IconSvg v-else name="file-text" :size="18" /></span><span>{{ g.displayTitle || g.cover.title || '未命名条目' }}</span></button></div>
     </div>
   </section>

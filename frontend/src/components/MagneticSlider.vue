@@ -1,31 +1,19 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { isAtDefaultValue, percentForValue, stepSliderValue, valueFromPointerX } from '../utils/magneticSlider'
-
 const props = withDefaults(defineProps<{ modelValue: number; min: number; max: number; step?: number; defaultValue?: number; label: string; valueLabel?: string; showReadout?: boolean; disabled?: boolean }>(), { step: undefined, defaultValue: undefined, valueLabel: '', showReadout: false, disabled: false })
-const emit = defineEmits<{ 'update:modelValue': [value: number] }>()
-const trackRef = ref<HTMLElement | null>(null), dragging = ref(false)
-let capturedPointerId = -1
-const options = computed(() => ({ min: props.min, max: props.max, step: props.step, defaultValue: props.defaultValue }))
-const fillPercent = computed(() => percentForValue(props.modelValue, props.min, props.max))
+const emit = defineEmits<{ 'update:modelValue': [value: number] }>(); const trackRef = ref<HTMLElement | null>(null), dragging = ref(false); let capturedPointerId = -1
+const options = computed(() => ({ min: props.min, max: props.max, step: props.step, defaultValue: props.defaultValue })); const fillPercent = computed(() => percentForValue(props.modelValue, props.min, props.max))
 const tickPercent = computed(() => props.defaultValue === undefined ? null : percentForValue(props.defaultValue, props.min, props.max))
-const atDefault = computed(() => isAtDefaultValue(props.modelValue, options.value))
-const readoutText = computed(() => props.valueLabel || String(props.modelValue))
-const commit = (v: number) => { if (!props.disabled && v !== props.modelValue) emit('update:modelValue', v) }
-const resetToDefault = () => { if (props.defaultValue !== undefined) commit(props.defaultValue) }
+const atDefault = computed(() => isAtDefaultValue(props.modelValue, options.value)); const readoutText = computed(() => props.valueLabel || String(props.modelValue))
+const commit = (v: number) => { if (!props.disabled && v !== props.modelValue) emit('update:modelValue', v) }; const resetToDefault = () => { if (props.defaultValue !== undefined) commit(props.defaultValue) }
 const valueAt = (clientX: number) => { const r = trackRef.value?.getBoundingClientRect(); return r ? valueFromPointerX(clientX, r.left, r.width, options.value) : null }
-
 function onPointerDown(ev: PointerEvent) {
   if (props.disabled || ev.button !== 0 || !trackRef.value) return
-  capturedPointerId = ev.pointerId; dragging.value = true; trackRef.value.setPointerCapture(ev.pointerId); trackRef.value.focus({ preventScroll: true })
-  const v = valueAt(ev.clientX); if (v !== null) commit(v)
+  capturedPointerId = ev.pointerId; dragging.value = true; trackRef.value.setPointerCapture(ev.pointerId); trackRef.value.focus({ preventScroll: true }); const v = valueAt(ev.clientX); if (v !== null) commit(v)
 }
 function onPointerMove(ev: PointerEvent) { if (dragging.value && ev.pointerId === capturedPointerId && !props.disabled) { const v = valueAt(ev.clientX); if (v !== null) commit(v) } }
-function endDrag(ev: PointerEvent) {
-  if (ev.pointerId !== capturedPointerId) return
-  dragging.value = false; capturedPointerId = -1
-  if (trackRef.value?.hasPointerCapture(ev.pointerId)) trackRef.value.releasePointerCapture(ev.pointerId)
-}
+function endDrag(ev: PointerEvent) { if (ev.pointerId !== capturedPointerId) return; dragging.value = false; capturedPointerId = -1; if (trackRef.value?.hasPointerCapture(ev.pointerId)) trackRef.value.releasePointerCapture(ev.pointerId) }
 function onKeydown(ev: KeyboardEvent) {
   if (props.disabled) return
   if (ev.key === 'ArrowRight' || ev.key === 'ArrowUp') commit(stepSliderValue(props.modelValue, 1, options.value))
@@ -40,8 +28,7 @@ function onKeydown(ev: KeyboardEvent) {
   <span class="magnetic-slider-wrap" :class="{ 'is-disabled': disabled, 'is-dragging': dragging, 'is-at-default': atDefault }">
     <span ref="trackRef" class="magnetic-slider" role="slider" tabindex="0" :aria-label="label" :aria-valuemin="min" :aria-valuemax="max" :aria-valuenow="modelValue" :aria-valuetext="readoutText" :aria-disabled="disabled || undefined" :title="defaultValue !== undefined ? '双击恢复默认值' : undefined" :style="{ '--ds-magnetic-fill': `${fillPercent}%` }" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="endDrag" @pointercancel="endDrag" @dblclick="resetToDefault" @keydown="onKeydown">
       <span class="magnetic-track" aria-hidden="true" /><span class="magnetic-fill" aria-hidden="true" />
-      <span v-if="tickPercent !== null" class="magnetic-default-tick" aria-hidden="true" :style="{ left: `${tickPercent}%` }" />
-      <span class="magnetic-thumb" aria-hidden="true" :style="{ left: `${fillPercent}%` }" />
+      <span v-if="tickPercent !== null" class="magnetic-default-tick" aria-hidden="true" :style="{ left: `${tickPercent}%` }" /><span class="magnetic-thumb" aria-hidden="true" :style="{ left: `${fillPercent}%` }" />
     </span>
     <output v-if="showReadout" class="magnetic-readout">{{ readoutText }}</output>
   </span>

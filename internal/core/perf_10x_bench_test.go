@@ -2,6 +2,7 @@ package core
 
 import (
 	"assetry/internal/core/model"
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -149,6 +150,7 @@ func BenchmarkMemorySearch10k(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		store.searchCache = nil
+		store.searchIdxCache = nil
 		store.filterViewCache = nil
 		got := store.FilterItemsView(q)
 		if len(got) == 0 {
@@ -171,6 +173,25 @@ func BenchmarkFilterItemsView10k_ColdTagAndExt(b *testing.B) {
 		got := store.FilterItemsView(q)
 		if len(got) == 0 {
 			b.Fatal("empty")
+		}
+	}
+}
+
+func BenchmarkLoadAllItems3k(b *testing.B) {
+	store := newTestLibraryStore(b)
+	seedSearchBenchItems(b, store, 3000)
+	for i := 0; i < 10; i++ {
+		_, _ = store.dbExec("INSERT OR IGNORE INTO tags(name) VALUES (?)", fmt.Sprintf("bench-tag-%d", i))
+	}
+	_, _ = store.dbExec("INSERT OR IGNORE INTO item_tags(item_id, tag_id) SELECT i.id, t.id FROM items i JOIN tags t ON (i.id + t.id) % 5 = 0")
+	loc := *store.CurrentLocation
+	b.ResetTimer()
+	for b.Loop() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		items, err := store.newDBStore().loadAllItems(ctx, loc)
+		cancel()
+		if err != nil || len(items) != 3000 {
+			b.Fatalf("loadAllItems: len=%d err=%v", len(items), err)
 		}
 	}
 }

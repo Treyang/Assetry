@@ -275,3 +275,29 @@ func BenchmarkCompleteThumbThenSearch10k(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkDiscover10k(b *testing.B) {
+	_, _, st, svc, _ := setup10kBenchHub(b, 10000, 1024)
+	defer st.Close()
+	ctx := context.Background()
+
+	b.Run("UncachedKeyword", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			q := fmt.Sprintf("item%05d", 100+(i%500))
+			resp, err := svc.Search(ctx, SearchRequest{Query: q, Limit: 60})
+			if err != nil || resp.Total == 0 {
+				b.Fatalf("Search %q: total=%d err=%v", q, resp.Total, err)
+			}
+		}
+	})
+	b.Run("AttributeOnly", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			resp, err := svc.Search(ctx, SearchRequest{Query: "图片", Limit: 60})
+			if err != nil || resp.Total == 0 {
+				b.Fatalf("Search attribute: total=%d err=%v", resp.Total, err)
+			}
+		}
+	})
+}

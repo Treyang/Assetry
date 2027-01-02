@@ -1,21 +1,15 @@
 <script lang="ts">
-let instanceSeq = 0
-const HOST_SELECTOR = 'button, a, [role="menuitem"], [role="tab"], [role="option"], summary, label, h1, h2, h3, h4, .batch-count, .ai-progress-copy, .preview-fallback'
+let instanceSeq = 0; const HOST_SELECTOR = 'button, a, [role="menuitem"], [role="tab"], [role="option"], summary, label, h1, h2, h3, h4, .batch-count, .ai-progress-copy, .preview-fallback'
 </script>
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { KUBAI_ICONS, resolveIconWeight, type KubaiIconName } from '../icons/data'
 import { attach, type MotionHandle, type MotionSpec } from '../icons/motion'
-
-const props = defineProps<{ name: 'logo' | KubaiIconName; size?: number; disableMotion?: boolean }>()
-const glyphSize = computed(() => props.size ?? 18); const frameSize = computed(() => Math.max(24, glyphSize.value))
-const weight = computed(() => resolveIconWeight(glyphSize.value)), isLogo = computed(() => props.name === 'logo')
-const instanceId = `kid-${++instanceSeq}`
+const props = defineProps<{ name: 'logo' | KubaiIconName; size?: number; disableMotion?: boolean }>(); const glyphSize = computed(() => props.size ?? 18); const frameSize = computed(() => Math.max(24, glyphSize.value))
+const weight = computed(() => resolveIconWeight(glyphSize.value)), isLogo = computed(() => props.name === 'logo'); const instanceId = `kid-${++instanceSeq}`
 const entry = computed(() => (props.name === 'logo' ? null : KUBAI_ICONS[props.name]))
 const markup = computed(() => { const e = entry.value; if (!e) return ''; const raw = e.s[weight.value]; return 'hasMask' in e && e.hasMask ? raw.replaceAll('__KID__', instanceId) : raw })
-const rootRef = ref<HTMLElement | null>(null), svgRef = ref<SVGSVGElement | null>(null)
-let handle: MotionHandle | null = null, hostEl: Element | null = null
-const disposeMotion = () => { handle?.stop(); handle = null }
+const rootRef = ref<HTMLElement | null>(null), svgRef = ref<SVGSVGElement | null>(null); let handle: MotionHandle | null = null, hostEl: Element | null = null; const disposeMotion = () => { handle?.stop(); handle = null }
 function ensureMotion(): MotionHandle | null {
   if (props.disableMotion) return null
   if (handle) return handle
@@ -23,18 +17,14 @@ function ensureMotion(): MotionHandle | null {
   return el && fx ? (handle = attach(el, fx)) : null
 }
 const isHostDisabled = () => Boolean(hostEl && (('disabled' in hostEl && (hostEl as HTMLButtonElement).disabled) || hostEl.getAttribute('aria-disabled') === 'true'))
-const onPointerEnter = () => { if (!isLogo.value && !props.disableMotion && !isHostDisabled()) ensureMotion()?.hover(true) }
-const onPointerLeave = () => { handle?.hover(false) }
+const onPointerEnter = () => { if (!isLogo.value && !props.disableMotion && !isHostDisabled()) ensureMotion()?.hover(true) }; const onPointerLeave = () => { handle?.hover(false) }
 function unbindHost() { if (!hostEl) return; hostEl.removeEventListener('pointerenter', onPointerEnter); hostEl.removeEventListener('pointerleave', onPointerLeave); hostEl = null }
 function bindHost() {
   unbindHost(); const root = rootRef.value
   if (!root || isLogo.value || props.disableMotion) return
-  hostEl = root.closest(HOST_SELECTOR) ?? root
-  hostEl.addEventListener('pointerenter', onPointerEnter); hostEl.addEventListener('pointerleave', onPointerLeave)
+  hostEl = root.closest(HOST_SELECTOR) ?? root; hostEl.addEventListener('pointerenter', onPointerEnter); hostEl.addEventListener('pointerleave', onPointerLeave)
 }
-onMounted(bindHost)
-watch([() => props.name, weight, () => props.disableMotion], async () => { disposeMotion(); await nextTick(); bindHost() })
-onBeforeUnmount(() => { unbindHost(); disposeMotion() })
+onMounted(bindHost); watch([() => props.name, weight, () => props.disableMotion], async () => { disposeMotion(); await nextTick(); bindHost() }); onBeforeUnmount(() => { unbindHost(); disposeMotion() })
 </script>
 <template>
   <span ref="rootRef" class="icon-svg icon-frame" :class="`icon-${name}`" :style="{ width: `${frameSize}px`, height: `${frameSize}px` }" aria-hidden="true">

@@ -37,14 +37,8 @@ func (t MountDefaultTier) Valid() bool {
 func (t MountDefaultTier) DisplayName() string {
 	return mapOr(map[MountDefaultTier]string{MountDefaultTierSource: "原始资料", MountDefaultTierMixed: "混合"}, t, "资产")
 }
-
-// 025 规格：挂载扫描与新建内容均默认进入原始资料，不再自动赋予资产身份。
-func (t MountDefaultTier) DefaultTierForScannedFile() AssetTier {
-	return AssetTierSource
-}
-func (t MountDefaultTier) DefaultTierForAuthoredFile() AssetTier {
-	return AssetTierSource
-}
+func (t MountDefaultTier) DefaultTierForScannedFile() AssetTier  { return AssetTierSource }
+func (t MountDefaultTier) DefaultTierForAuthoredFile() AssetTier { return AssetTierSource }
 func (t MountTemplate) Valid() bool {
 	return t == MountTemplateGallery || t == MountTemplateJournal || t == MountTemplateDocs
 }

@@ -5,38 +5,19 @@ import { assetryClient } from '../api/client'
 import { useNativeDialog } from '../utils/dialog'
 import { formatCleanupRuleLabel } from '../utils/screenshotCleanup'
 import IconSvg from './IconSvg.vue'
-
 type RuleSlot = 'all' | 'any' | 'not'
-
 const props = defineProps<{
-  tagMode: '' | TagMode
-  tags?: TagCountDTO[]
-  aliases?: string[]
-  tagInitial: string
-  smartViewEdit?: SmartView | null
-  ruleMode: '' | 'create' | 'edit'
-  ruleInitial: ScreenshotCleanupRuleDTO | null
-  libraryReadOnly: boolean
+  tagMode: '' | TagMode; tags?: TagCountDTO[]; aliases?: string[]; tagInitial: string; smartViewEdit?: SmartView | null; ruleMode: '' | 'create' | 'edit'; ruleInitial: ScreenshotCleanupRuleDTO | null; libraryReadOnly: boolean
 }>()
-
 const emit = defineEmits<{
-  'close-tag': []
-  'submit-tag': [payload: { mode: TagMode; oldName: string; name: string }]
-  'close-smart-view': []
-  'save-smart-view': [payload: { id?: string; name: string; tags: string[]; tagsAny: string[]; tagsNot: string[] }]
-  'close-rule': []
-  'submit-rule': [rule: ScreenshotCleanupRuleDTO]
+  'close-tag': []; 'submit-tag': [payload: { mode: TagMode; oldName: string; name: string }]; 'close-smart-view': []; 'save-smart-view': [payload: { id?: string; name: string; tags: string[]; tagsAny: string[]; tagsNot: string[] }]
+  'close-rule': []; 'submit-rule': [rule: ScreenshotCleanupRuleDTO]
 }>()
-
-const tagDlg = useNativeDialog(() => props.tagMode !== '' || Boolean(props.smartViewEdit))
-const ruleDlg = useNativeDialog(() => props.ruleMode !== '')
-const tagName = ref(''), createTab = ref<'tag' | 'group'>('tag')
-const groupName = ref(''), tagsAll = ref<string[]>([]), tagsAny = ref<string[]>([]), tagsNot = ref<string[]>([])
-const previewCount = ref<number | null>(null), previewLoading = ref(false)
-let previewTimer = 0, previewSeq = 0
+const tagDlg = useNativeDialog(() => props.tagMode !== '' || Boolean(props.smartViewEdit)); const ruleDlg = useNativeDialog(() => props.ruleMode !== '')
+const tagName = ref(''), createTab = ref<'tag' | 'group'>('tag'); const groupName = ref(''), tagsAll = ref<string[]>([]), tagsAny = ref<string[]>([]), tagsNot = ref<string[]>([])
+const previewCount = ref<number | null>(null), previewLoading = ref(false); let previewTimer = 0, previewSeq = 0
 const isGroupView = computed(() => Boolean(props.smartViewEdit) || (props.tagMode === 'create' && createTab.value === 'group'))
-const hasRuleCondition = computed(() => tagsAll.value.length > 0 || tagsAny.value.length > 0 || tagsNot.value.length > 0)
-const titles = { create: '新建', rename: '重命名标签', merge: '合并标签', aliases: '编辑别名', delete: '删除标签', save: '保存搜索' }
+const hasRuleCondition = computed(() => tagsAll.value.length > 0 || tagsAny.value.length > 0 || tagsNot.value.length > 0); const titles = { create: '新建', rename: '重命名标签', merge: '合并标签', aliases: '编辑别名', delete: '删除标签', save: '保存搜索' }
 const dialogTitle = computed(() => props.smartViewEdit ? '编辑规则组' : (props.tagMode ? titles[props.tagMode] : ''))
 const canSubmit = computed(() => {
   if (props.libraryReadOnly && props.tagMode !== 'save' && !isGroupView.value) return false
@@ -47,102 +28,56 @@ const ruleSlots: { key: RuleSlot; label: string }[] = [
   { key: 'all', label: '必须包含（ALL）' },
   { key: 'any', label: '包含任一（ANY）' },
   { key: 'not', label: '排除（NOT）' },
-]
-const slotList = (slot: RuleSlot) => slot === 'all' ? tagsAll.value : slot === 'any' ? tagsAny.value : tagsNot.value
+]; const slotList = (slot: RuleSlot) => slot === 'all' ? tagsAll.value : slot === 'any' ? tagsAny.value : tagsNot.value
 function toggleRuleTag(slot: RuleSlot, tag: string) {
-  const remove = (arr: string[]) => arr.filter(t => t !== tag)
-  const had = slotList(slot).includes(tag)
-  tagsAll.value = remove(tagsAll.value)
-  tagsAny.value = remove(tagsAny.value)
-  tagsNot.value = remove(tagsNot.value)
-  if (!had) {
-    if (slot === 'all') tagsAll.value = [...tagsAll.value, tag]
-    else if (slot === 'any') tagsAny.value = [...tagsAny.value, tag]
-    else tagsNot.value = [...tagsNot.value, tag]
-  }
+  const remove = (arr: string[]) => arr.filter(t => t !== tag); const had = slotList(slot).includes(tag); tagsAll.value = remove(tagsAll.value); tagsAny.value = remove(tagsAny.value); tagsNot.value = remove(tagsNot.value)
+  if (!had) { if (slot === 'all') tagsAll.value = [...tagsAll.value, tag]; else if (slot === 'any') tagsAny.value = [...tagsAny.value, tag]; else tagsNot.value = [...tagsNot.value, tag] }
 }
 function schedulePreview() {
   if (typeof window !== 'undefined') window.clearTimeout(previewTimer)
   if (!isGroupView.value || !hasRuleCondition.value) { previewCount.value = null; previewLoading.value = false; return }
-  const seq = ++previewSeq
-  previewLoading.value = true
+  const seq = ++previewSeq; previewLoading.value = true
   const run = async () => {
     try {
       const resp = await assetryClient.search({ query: '', scope: 'all', tags: tagsAll.value, tagsAny: tagsAny.value, tagsNot: tagsNot.value, limit: 1, offset: 0 })
       if (seq === previewSeq) previewCount.value = resp.total
     } catch {
       if (seq === previewSeq) previewCount.value = null
-    } finally {
-      if (seq === previewSeq) previewLoading.value = false
-    }
+    } finally { if (seq === previewSeq) previewLoading.value = false }
   }
   if (typeof window !== 'undefined') previewTimer = window.setTimeout(() => void run(), 120)
 }
-watch([isGroupView, tagsAll, tagsAny, tagsNot], schedulePreview, { deep: true })
-onBeforeUnmount(() => { if (typeof window !== 'undefined') window.clearTimeout(previewTimer) })
-
-const ruleValue = ref(3), ruleUnit = ref<'month' | 'day'>('month')
-const normalizedRuleValue = computed(() => Math.max(1, Math.min(ruleUnit.value === 'day' ? 3650 : 120, Math.round(Number(ruleValue.value) || 1))))
+watch([isGroupView, tagsAll, tagsAny, tagsNot], schedulePreview, { deep: true }); onBeforeUnmount(() => { if (typeof window !== 'undefined') window.clearTimeout(previewTimer) })
+const ruleValue = ref(3), ruleUnit = ref<'month' | 'day'>('month'); const normalizedRuleValue = computed(() => Math.max(1, Math.min(ruleUnit.value === 'day' ? 3650 : 120, Math.round(Number(ruleValue.value) || 1))))
 const computedRuleLabel = computed(() => formatCleanupRuleLabel(normalizedRuleValue.value, ruleUnit.value))
-
 watch(() => [props.tagMode, props.tagInitial, props.smartViewEdit] as const, ([mode, init, sv]) => {
-  if (sv) {
-    createTab.value = 'group'
-    groupName.value = sv.name
-    tagsAll.value = [...(sv.tags ?? [])]
-    tagsAny.value = [...(sv.tagsAny ?? [])]
-    tagsNot.value = [...(sv.tagsNot ?? [])]
-    return
-  }
+  if (sv) { createTab.value = 'group'; groupName.value = sv.name; tagsAll.value = [...(sv.tags ?? [])]; tagsAny.value = [...(sv.tagsAny ?? [])]; tagsNot.value = [...(sv.tagsNot ?? [])]; return }
   if (mode) {
-    createTab.value = 'tag'
-    tagName.value = mode === 'rename' ? init : mode === 'aliases' ? (props.aliases ?? []).join('，') : ''
-    groupName.value = ''
-    tagsAll.value = []; tagsAny.value = []; tagsNot.value = []
-    previewCount.value = null
+    createTab.value = 'tag'; tagName.value = mode === 'rename' ? init : mode === 'aliases' ? (props.aliases ?? []).join('，') : ''; groupName.value = ''; tagsAll.value = []; tagsAny.value = []; tagsNot.value = []; previewCount.value = null
   }
 }, { immediate: true })
-
-function closeTagDialog() {
-  if (props.smartViewEdit) emit('close-smart-view')
-  else emit('close-tag')
-}
-
+function closeTagDialog() { if (props.smartViewEdit) emit('close-smart-view'); else emit('close-tag') }
 watch(() => [props.ruleMode, props.ruleInitial] as const, ([mode, init]) => {
   if (!mode) return
   if (mode === 'edit' && init) {
     ruleValue.value = init.value; ruleUnit.value = init.unit
-  } else {
-    ruleValue.value = 30; ruleUnit.value = 'day'
-  }
+  } else { ruleValue.value = 30; ruleUnit.value = 'day' }
 }, { immediate: true })
-
 function submitTag() {
   if (!canSubmit.value) return
-  if (isGroupView.value) {
-    emit('save-smart-view', { id: props.smartViewEdit?.id, name: groupName.value.trim(), tags: [...tagsAll.value], tagsAny: [...tagsAny.value], tagsNot: [...tagsNot.value] })
-    return
-  }
+  if (isGroupView.value) { emit('save-smart-view', { id: props.smartViewEdit?.id, name: groupName.value.trim(), tags: [...tagsAll.value], tagsAny: [...tagsAny.value], tagsNot: [...tagsNot.value] }); return }
   if (!props.tagMode) return
-  const clean = tagName.value.trim()
-  emit('submit-tag', { mode: props.tagMode, oldName: props.tagInitial, name: clean })
+  const clean = tagName.value.trim(); emit('submit-tag', { mode: props.tagMode, oldName: props.tagInitial, name: clean })
 }
-
 function submitRule() {
   if (!props.ruleMode || props.libraryReadOnly) return
-  const val = normalizedRuleValue.value
-  const label = computedRuleLabel.value
-  const id = props.ruleMode === 'edit' && props.ruleInitial?.id ? props.ruleInitial.id : `rule-${Date.now()}`
+  const val = normalizedRuleValue.value; const label = computedRuleLabel.value; const id = props.ruleMode === 'edit' && props.ruleInitial?.id ? props.ruleInitial.id : `rule-${Date.now()}`
   emit('submit-rule', { id, label, value: val, unit: ruleUnit.value })
 }
 </script>
-
 <template>
   <dialog :ref="tagDlg.dialogRef" class="assetry-dialog compact-dlg" :class="{ 'is-wide': isGroupView }" aria-labelledby="tag-dlg-title" closedby="any" @close="closeTagDialog" @pointerdown="tagDlg.outsideDown" @pointerup="tagDlg.outsideUp">
-    <header class="dlg-head">
-      <h1 id="tag-dlg-title">{{ dialogTitle }}</h1>
-      <button type="button" class="icon-btn" aria-label="关闭" data-tooltip="关闭" @click="closeTagDialog"><IconSvg name="close" /></button>
-    </header>
+    <header class="dlg-head"><h1 id="tag-dlg-title">{{ dialogTitle }}</h1><button type="button" class="icon-btn" aria-label="关闭" data-tooltip="关闭" @click="closeTagDialog"><IconSvg name="close" /></button></header>
     <form class="dlg-body" @submit.prevent="submitTag">
       <div v-if="tagMode === 'create' && !smartViewEdit" class="dlg-tabs" role="tablist" aria-label="新建类型">
         <button type="button" role="tab" :class="{ 'is-active': createTab === 'tag' }" :aria-selected="createTab === 'tag'" @click="createTab = 'tag'">新建标签</button>
@@ -173,31 +108,24 @@ function submitRule() {
       </footer>
     </form>
   </dialog>
-
   <dialog :ref="ruleDlg.dialogRef" class="assetry-dialog compact-dlg" aria-labelledby="rule-dlg-title" closedby="any" @close="emit('close-rule')" @pointerdown="ruleDlg.outsideDown" @pointerup="ruleDlg.outsideUp">
     <header class="dlg-head">
-      <h1 id="rule-dlg-title">{{ ruleMode === 'edit' ? '编辑清理周期' : '清理周期' }}</h1>
-      <button type="button" class="icon-btn" aria-label="关闭" data-tooltip="关闭" @click="emit('close-rule')"><IconSvg name="close" /></button>
+      <h1 id="rule-dlg-title">{{ ruleMode === 'edit' ? '编辑清理周期' : '清理周期' }}</h1><button type="button" class="icon-btn" aria-label="关闭" data-tooltip="关闭" @click="emit('close-rule')"><IconSvg name="close" /></button>
     </header>
     <form class="dlg-body" @submit.prevent="submitRule">
       <div class="rule-row">
         <label>时长<input v-model.number="ruleValue" type="number" min="1" :max="ruleUnit === 'day' ? 3650 : 120" required /></label>
         <label>单位
-          <select v-model="ruleUnit">
-            <option value="month">个月前</option>
-            <option value="day">天前</option>
-          </select>
+          <select v-model="ruleUnit"><option value="month">个月前</option><option value="day">天前</option></select>
         </label>
       </div>
       <div class="rule-preview" aria-live="polite">{{ computedRuleLabel }}</div>
       <footer class="dlg-foot">
-        <button type="button" class="btn btn-subtle" @click="emit('close-rule')">取消</button>
-        <button type="submit" class="btn btn-primary" :disabled="libraryReadOnly">{{ ruleMode === 'edit' ? '保存' : '创建' }}</button>
+        <button type="button" class="btn btn-subtle" @click="emit('close-rule')">取消</button><button type="submit" class="btn btn-primary" :disabled="libraryReadOnly">{{ ruleMode === 'edit' ? '保存' : '创建' }}</button>
       </footer>
     </form>
   </dialog>
 </template>
-
 <style scoped>
 .compact-dlg { width: min(360px, calc(100vw - 32px)); }
 .compact-dlg.is-wide { width: min(440px, calc(100vw - 32px)); }

@@ -19,53 +19,54 @@ import (
 	"time"
 )
 
-type AIClient interface {
-	TestConnection(ctx context.Context, cfg AIConfig) (string, error)
-	SummarizeTitle(ctx context.Context, cfg AIConfig, in AISummaryInput) (string, error)
-}
-type AISummaryOutput struct{ Title, Summary string }
-type AITitleSummaryClient interface {
-	SummarizeTitleAndSummary(ctx context.Context, cfg AIConfig, in AISummaryInput) (AISummaryOutput, error)
-}
-type AIChatCompleter interface {
-	CompleteChat(ctx context.Context, cfg AIConfig, systemPrompt, userPrompt string, maxTokens int) (string, error)
-}
-type OpenAICompatClient struct {
-	HTTPClient *http.Client
-	lookupHost func(ctx context.Context, host string) ([]net.IP, error)
-}
-type aiChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-type aiChatRequest struct {
-	Model           string          `json:"model"`
-	Messages        []aiChatMessage `json:"messages"`
-	Temperature     *float64        `json:"temperature,omitempty"`
-	Stream          bool            `json:"stream"`
-	MaxTokens       int             `json:"max_tokens,omitempty"`
-	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
-}
-type aiAPIError struct {
-	Message string `json:"message"`
-	Type    string `json:"type"`
-}
-type aiEmbeddingRequest struct {
-	Model string `json:"model"`
-	Input string `json:"input"`
-}
-type aiAnthropicRequest struct {
-	Model       string          `json:"model"`
-	MaxTokens   int             `json:"max_tokens"`
-	System      string          `json:"system,omitempty"`
-	Messages    []aiChatMessage `json:"messages"`
-	Temperature *float64        `json:"temperature,omitempty"`
-}
-type aiHTTPStatusError struct {
-	statusCode int
-	body       string
-	message    string
-}
+type (
+	AIClient interface {
+		TestConnection(ctx context.Context, cfg AIConfig) (string, error)
+		SummarizeTitle(ctx context.Context, cfg AIConfig, in AISummaryInput) (string, error)
+	}
+	AISummaryOutput      struct{ Title, Summary string }
+	AITitleSummaryClient interface {
+		SummarizeTitleAndSummary(ctx context.Context, cfg AIConfig, in AISummaryInput) (AISummaryOutput, error)
+	}
+	AIChatCompleter interface {
+		CompleteChat(ctx context.Context, cfg AIConfig, systemPrompt, userPrompt string, maxTokens int) (string, error)
+	}
+	OpenAICompatClient struct {
+		HTTPClient *http.Client
+		lookupHost func(ctx context.Context, host string) ([]net.IP, error)
+	}
+	aiChatMessage struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	aiChatRequest struct {
+		Model           string          `json:"model"`
+		Messages        []aiChatMessage `json:"messages"`
+		Temperature     *float64        `json:"temperature,omitempty"`
+		Stream          bool            `json:"stream"`
+		MaxTokens       int             `json:"max_tokens,omitempty"`
+		ReasoningEffort string          `json:"reasoning_effort,omitempty"`
+	}
+	aiAPIError struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	}
+	aiEmbeddingRequest struct {
+		Model string `json:"model"`
+		Input string `json:"input"`
+	}
+	aiAnthropicRequest struct {
+		Model       string          `json:"model"`
+		MaxTokens   int             `json:"max_tokens"`
+		System      string          `json:"system,omitempty"`
+		Messages    []aiChatMessage `json:"messages"`
+		Temperature *float64        `json:"temperature,omitempty"`
+	}
+	aiHTTPStatusError struct {
+		statusCode    int
+		body, message string
+	}
+)
 
 func (e *aiHTTPStatusError) Error() string { return e.message }
 func isHTTPFallbackStatus(err error) bool {
@@ -249,12 +250,7 @@ func (c OpenAICompatClient) chatAnthropic(ctx context.Context, cfg AIConfig, mes
 	if len(convo) == 0 {
 		convo = []aiChatMessage{{Role: "user", Content: aiTestConnectionPrompt}}
 	}
-	payload := aiAnthropicRequest{
-		Model:     cfg.Model,
-		MaxTokens: effectiveMax,
-		System:    strings.Join(sysParts, "\n\n"),
-		Messages:  convo,
-	}
+	payload := aiAnthropicRequest{Model: cfg.Model, MaxTokens: effectiveMax, System: strings.Join(sysParts, "\n\n"), Messages: convo}
 	if useModelParams && cfg.Temperature != nil {
 		t := max(0.0, min(1.0, *cfg.Temperature))
 		payload.Temperature = &t
@@ -338,19 +334,16 @@ func (c OpenAICompatClient) listModelsFromEndpoints(ctx context.Context, cfg AIC
 	}
 	return nil, lastErr
 }
-func (c OpenAICompatClient) ListModels(ctx context.Context, cfg AIConfig) ([]string, error) {
+func (c OpenAICompatClient) ListModels(ctx context.Context, cfg AIConfig) (_ []string, err error) {
+	defer catchErr(&err)
 	cfg = NormalizeAIConfig(cfg)
 	if isAnthropicConfig(cfg) {
 		endpoints, err := buildAnthropicEndpointURLs(cfg.BaseURL, "/models")
-		if err != nil {
-			return nil, err
-		}
+		check(err)
 		return c.listModelsFromEndpoints(ctx, cfg, endpoints, true)
 	}
 	endpoints, err := candidateModelsURLs(cfg.BaseURL)
-	if err != nil {
-		return nil, err
-	}
+	check(err)
 	models, err := c.listModelsFromEndpoints(ctx, cfg, endpoints, false)
 	if err != nil && looksLikeAnthropicAuthError(err) {
 		if aEndpoints, aErr := buildAnthropicEndpointURLs(cfg.BaseURL, "/models"); aErr == nil {
@@ -361,7 +354,8 @@ func (c OpenAICompatClient) ListModels(ctx context.Context, cfg AIConfig) ([]str
 	}
 	return models, err
 }
-func (c OpenAICompatClient) CreateEmbedding(ctx context.Context, cfg AIConfig, input string) ([]float32, error) {
+func (c OpenAICompatClient) CreateEmbedding(ctx context.Context, cfg AIConfig, input string) (_ []float32, err error) {
+	defer catchErr(&err)
 	if cfg = NormalizeAIConfig(cfg); cfg.Model == "" {
 		return nil, fmt.Errorf("嵌入模型名称为空：请先在设置里为「语义嵌入」选择或填写模型名（如 bge-m3 或 qwen3-embedding）")
 	}
@@ -370,9 +364,7 @@ func (c OpenAICompatClient) CreateEmbedding(ctx context.Context, cfg AIConfig, i
 		return nil, fmt.Errorf("没有可嵌入的文本：内容为空，已跳过本次嵌入")
 	}
 	endpoints, err := candidateEmbeddingsURLs(cfg.BaseURL)
-	if err != nil {
-		return nil, err
-	}
+	check(err)
 	var parsed struct {
 		Data []struct {
 			Embedding []float32 `json:"embedding"`
@@ -394,16 +386,16 @@ func (c OpenAICompatClient) CreateEmbedding(ctx context.Context, cfg AIConfig, i
 		lastErr = nil
 		break
 	}
-	if lastErr != nil {
-		return nil, lastErr
-	}
+	check(lastErr)
 	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
 		return nil, fmt.Errorf("嵌入接口返回错误：%s", RedactAPIKey(strings.TrimSpace(parsed.Error.Message), cfg.APIKey))
 	}
 	if len(parsed.Data) == 0 {
 		return nil, fmt.Errorf("嵌入接口未返回任何向量：请确认 BaseURL 是 OpenAI 兼容接口（需支持 /v1/embeddings）且模型是嵌入模型")
 	}
-	sort.SliceStable(parsed.Data, func(i, j int) bool { return parsed.Data[i].Index < parsed.Data[j].Index })
+	sort.SliceStable(parsed.Data, func(i, j int) bool {
+		return parsed.Data[i].Index < parsed.Data[j].Index
+	})
 	vec := parsed.Data[0].Embedding
 	if len(vec) == 0 {
 		return nil, fmt.Errorf("嵌入接口返回了空向量，已放弃本次结果")
@@ -424,7 +416,8 @@ func (c OpenAICompatClient) CreateEmbedding(ctx context.Context, cfg AIConfig, i
 	}
 	return out, nil
 }
-func (c OpenAICompatClient) doGuardedRequestWithLimit(ctx context.Context, cfg AIConfig, method, endpoint string, body []byte, maxBytes int, anthropic bool) ([]byte, error) {
+func (c OpenAICompatClient) doGuardedRequestWithLimit(ctx context.Context, cfg AIConfig, method, endpoint string, body []byte, maxBytes int, anthropic bool) (_ []byte, err error) {
+	defer catchErr(&err)
 	timeout := time.Duration(NormalizeAIConfig(cfg).TimeoutSec) * time.Second
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
@@ -432,9 +425,7 @@ func (c OpenAICompatClient) doGuardedRequestWithLimit(ctx context.Context, cfg A
 		defer cancel()
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("AI 接口地址不合法: %w", err)
-	}
+	checkf(err, "AI 接口地址不合法")
 	req.Header.Set("Accept", "application/json")
 	if len(body) > 0 {
 		req.Header.Set("Content-Type", "application/json")
@@ -450,14 +441,10 @@ func (c OpenAICompatClient) doGuardedRequestWithLimit(ctx context.Context, cfg A
 	client := c.HTTPClient
 	if client == nil {
 		guarded, err := c.newGuardedHTTPClient(endpoint, timeout)
-		if err != nil {
-			return nil, err
-		}
+		check(err)
 		defer guarded.CloseIdleConnections()
 		client = guarded
-		if err := c.checkAIProxyTarget(ctx, endpoint); err != nil {
-			return nil, err
-		}
+		check(c.checkAIProxyTarget(ctx, endpoint))
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -482,11 +469,7 @@ func (c OpenAICompatClient) doGuardedRequestWithLimit(ctx context.Context, cfg A
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		excerpt := firstNonEmpty(model.TruncateRunes(strings.TrimSpace(RedactAPIKey(string(data), cfg.APIKey)), 200), http.StatusText(resp.StatusCode))
-		return nil, &aiHTTPStatusError{
-			statusCode: resp.StatusCode,
-			body:       string(data),
-			message:    fmt.Sprintf("AI 接口返回 HTTP %d：%s%s（密钥已隐藏）", resp.StatusCode, excerpt, aiStatusHint(resp.StatusCode)),
-		}
+		return nil, &aiHTTPStatusError{statusCode: resp.StatusCode, body: string(data), message: fmt.Sprintf("AI 接口返回 HTTP %d：%s%s（密钥已隐藏）", resp.StatusCode, excerpt, aiStatusHint(resp.StatusCode))}
 	}
 	return data, nil
 }
@@ -523,8 +506,7 @@ func (c OpenAICompatClient) newGuardedHTTPClient(endpoint string, timeout time.D
 		return nil, fmt.Errorf("AI 接口地址不合法：%s", endpoint)
 	}
 	initialLoopback, proxyAddr := isAILoopbackHost(parsed.Hostname()), aiProxyAddress(parsed)
-	allowedProxyIPs := c.proxyDialTargets(context.Background(), proxyAddr)
-	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	allowedProxyIPs, dialer := c.proxyDialTargets(context.Background(), proxyAddr), &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
 	dialer.Control = func(_, address string, _ syscall.RawConn) error {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {

@@ -23,20 +23,15 @@ function updatePosition() {
 }
 async function positionSubmenu(kind: SubmenuKind) {
   if (!kind) return; await nextTick()
-  const trigger = kind === 'move' ? moveTriggerRef.value : saveTriggerRef.value, panel = submenuRef.value; if (!trigger || !panel) return
-  const r = trigger.getBoundingClientRect()
+  const trigger = kind === 'move' ? moveTriggerRef.value : saveTriggerRef.value, panel = submenuRef.value; if (!trigger || !panel) return; const r = trigger.getBoundingClientRect()
   const pos = computeSubmenuPosition({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }, { width: panel.offsetWidth || 200, height: panel.offsetHeight || 160 }, { width: window.innerWidth, height: window.innerHeight })
   submenuSide.value = pos.side; submenuStyle.value = { left: `${pos.left}px`, top: `${pos.top}px`, '--pop-origin': `${pos.side === 'right' ? 'left' : 'right'} top` }
 }
 function openSubmenuNow(kind: SubmenuKind, focusFirst = false) {
-  clearTimers(); activeSubmenu.value = kind
-  void positionSubmenu(kind).then(() => { if (focusFirst) submenuRef.value?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true }) })
+  clearTimers(); activeSubmenu.value = kind; void positionSubmenu(kind).then(() => { if (focusFirst) submenuRef.value?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true }) })
 }
 const closeSubmenuNow = () => { clearTimers(); activeSubmenu.value = ''; submenuAnchor = null }
-function scheduleOpenSubmenu(kind: SubmenuKind) {
-  window.clearTimeout(closeTimer); if (activeSubmenu.value === kind) return
-  window.clearTimeout(openTimer); openTimer = window.setTimeout(() => openSubmenuNow(kind), SUBMENU_OPEN_DELAY_MS)
-}
+function scheduleOpenSubmenu(kind: SubmenuKind) { window.clearTimeout(closeTimer); if (activeSubmenu.value === kind) return; window.clearTimeout(openTimer); openTimer = window.setTimeout(() => openSubmenuNow(kind), SUBMENU_OPEN_DELAY_MS) }
 function scheduleCloseSubmenu() { clearTimers(); closeTimer = window.setTimeout(() => { activeSubmenu.value = ''; submenuAnchor = null }, SUBMENU_CLOSE_DELAY_MS) }
 function onMenuPointerMove(e: PointerEvent) {
   const cur: Point = { x: e.clientX, y: e.clientY }
@@ -54,11 +49,9 @@ const onPrimaryItemEnter = (e: PointerEvent) => {
   if (submenuRef.value) { const r = submenuRef.value.getBoundingClientRect(); isMovingTowardSubmenu({ x: e.clientX, y: e.clientY }, submenuAnchor ?? lastPointer, { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, submenuSide.value) }
   scheduleCloseSubmenu()
 }
-const onSubmenuTriggerLeave = (e: PointerEvent) => { submenuAnchor = { x: e.clientX, y: e.clientY }; scheduleCloseSubmenu() }
-const onSubmenuEnter = () => { window.clearTimeout(closeTimer) }
+const onSubmenuTriggerLeave = (e: PointerEvent) => { submenuAnchor = { x: e.clientX, y: e.clientY }; scheduleCloseSubmenu() }; const onSubmenuEnter = () => { window.clearTimeout(closeTimer) }
 watch(() => [props.open, props.x, props.y], async () => {
-  closeSubmenuNow(); if (!props.open) return
-  await nextTick(); updatePosition(); menuRef.value?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true })
+  closeSubmenuNow(); if (!props.open) return; await nextTick(); updatePosition(); menuRef.value?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true })
 }, { immediate: true })
 const globalPointer = (e: PointerEvent) => { const t = e.target as HTMLElement; if (props.open && !t.closest('.ctx-menu') && !t.closest('.ctx-submenu')) emit('close') }
 function keydown(e: KeyboardEvent) {
@@ -74,8 +67,7 @@ function keydown(e: KeyboardEvent) {
     if (document.activeElement === saveTriggerRef.value) { e.preventDefault(); openSubmenuNow('save', true); return }
   }
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
-  const c = (document.activeElement as HTMLElement | null)?.closest('.ctx-submenu') ? submenuRef.value : menuRef.value
-  const btns = [...(c?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])]
+  const c = (document.activeElement as HTMLElement | null)?.closest('.ctx-submenu') ? submenuRef.value : menuRef.value; const btns = [...(c?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])]
   const next = btns[(btns.indexOf(document.activeElement as HTMLButtonElement) + (e.key === 'ArrowDown' ? 1 : -1) + btns.length) % btns.length]
   if (next) { e.preventDefault(); e.stopPropagation(); next.focus() }
 }

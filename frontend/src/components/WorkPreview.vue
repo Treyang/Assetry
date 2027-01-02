@@ -3,15 +3,10 @@ import { ref, watch } from 'vue'
 import { assetryClient as api } from '../api/client'
 import type { AssetVersionDTO, WorkFile, WorkPoint } from '../types/ipc'
 import { readPreview } from '../utils/preview'
-
-const props = defineProps<{ file?: WorkFile; version?: AssetVersionDTO; main?: string; points: WorkPoint[]; editable?: boolean }>()
-const emit = defineEmits<{ mark: [point: WorkPoint] }>()
+const props = defineProps<{ file?: WorkFile; version?: AssetVersionDTO; main?: string; points: WorkPoint[]; editable?: boolean }>(); const emit = defineEmits<{ mark: [point: WorkPoint] }>()
 const image = ref(''), text = ref(''), problem = ref('')
 watch(() => [props.file, props.version, props.main] as const, async ([file, version, main], _, cleanup) => {
-  const controller = new AbortController()
-  cleanup(() => controller.abort())
-  const signal = controller.signal
-  image.value = text.value = problem.value = ''
+  const controller = new AbortController(); cleanup(() => controller.abort()); const signal = controller.signal; image.value = text.value = problem.value = ''
   try {
     if (version && main) {
       if (version.contentKind === 'image') image.value = version.mediaUrl || ''
@@ -36,8 +31,7 @@ function point(event: MouseEvent) {
   if (!props.editable) return
   const r = (event.currentTarget as HTMLElement).getBoundingClientRect()
   if (!r.width || !r.height) return
-  const ratio = (v: number) => Math.max(0, Math.min(1, v))
-  emit('mark', { x: ratio((event.clientX-r.left)/r.width), y: ratio((event.clientY-r.top)/r.height) })
+  const ratio = (v: number) => Math.max(0, Math.min(1, v)); emit('mark', { x: ratio((event.clientX-r.left)/r.width), y: ratio((event.clientY-r.top)/r.height) })
 }
 </script>
 <template>
@@ -46,8 +40,7 @@ function point(event: MouseEvent) {
     <div class="surface">
       <span v-if="problem">{{ problem }}</span>
       <div v-else-if="image" class="picture" :class="{ editable }" @click="point">
-        <img :key="image" :src="image" :alt="file?.name || '历史版本'" draggable="false" @error="problem='图片无法读取，请重新核对'" />
-        <i v-for="(p,i) in points" :key="i" :style="{ left: p.x * 100 + '%', top: p.y * 100 + '%' }" />
+        <img :key="image" :src="image" :alt="file?.name || '历史版本'" draggable="false" @error="problem='图片无法读取，请重新核对'" /><i v-for="(p,i) in points" :key="i" :style="{ left: p.x * 100 + '%', top: p.y * 100 + '%' }" />
       </div>
       <pre v-else class="scroller">{{ text }}</pre>
     </div>

@@ -9,17 +9,12 @@
 <body>
   <header>
     <div id="brand" class="row"><img width="24" height="24" src="icons/icon-48.png" alt=""><strong>AsseTry</strong></div>
-    <div id="backGroup" class="row" hidden><button id="back" data-icon="chevron-left" data-tooltip="返回" aria-label="返回"></button><b>桌面端连接</b></div>
-    <span id="status" role="status">检测中</span>
-    <button id="refresh" data-icon="refresh" data-tooltip="刷新连接" aria-label="刷新连接"></button>
-    <button id="settings" data-icon="settings" data-tooltip="连接设置" aria-label="连接设置"></button>
+    <div id="backGroup" class="row" hidden><button id="back" data-icon="chevron-left" data-tooltip="返回" aria-label="返回"></button><b>桌面端连接</b></div><span id="status" role="status">检测中</span>
+    <button id="refresh" data-icon="refresh" data-tooltip="刷新连接" aria-label="刷新连接"></button><button id="settings" data-icon="settings" data-tooltip="连接设置" aria-label="连接设置"></button>
   </header>
   <div id="feedback" role="status" class="row" hidden><span id="message"></span><button id="dismiss" data-icon="close" data-tooltip="关闭提示" aria-label="关闭提示"></button></div>
   <main>
-    <section id="connection" hidden>
-      <div class="row"><span data-icon="alert"></span><b id="problem"></b></div>
-      <p id="hint"></p><button id="pair" class="accent">发起配对</button>
-    </section>
+    <section id="connection" hidden><div class="row"><span data-icon="alert"></span><b id="problem"></b></div><p id="hint"></p><button id="pair" class="accent">发起配对</button></section>
     <section id="config" hidden>
       <div class="row"><b id="library"></b><small id="version"></small></div>
       <form id="portForm" class="row">
@@ -32,32 +27,21 @@
     <section id="content" hidden>
       <section id="sync" hidden>
         <div class="row">
-          <span data-icon="bookmark"></span>
-          <div class="grow"><b id="syncName">X 书签</b><small id="syncHint"></small></div>
-          <button id="increment" class="accent">增量同步</button><button id="full">全量同步</button>
+          <span data-icon="bookmark"></span><div class="grow"><b id="syncName">X 书签</b><small id="syncHint"></small></div><button id="increment" class="accent">增量同步</button><button id="full">全量同步</button>
           <button id="stop" class="danger" hidden>停止同步</button><span class="warning" id="limit"></span>
         </div>
-        <div class="matrix" id="stats">
-          <button id="clear">清零</button><small>新增</small><small>更新</small><small>跳过</small><small>失败</small>
-          <small>累计</small><span id="counts"></span>
-          <small>本批</small><span id="batch"></span>
-        </div>
+        <div class="matrix" id="stats"><button id="clear">清零</button><small>新增</small><small>更新</small><small>跳过</small><small>失败</small><small>累计</small><span id="counts"></span><small>本批</small><span id="batch"></span></div>
         <small id="syncMessage"></small>
       </section>
       <div class="row">
-        <span data-icon="globe"></span>
-        <div class="grow"><b id="title"></b><small id="summary"></small></div>
-        <button id="clip" class="accent"><span data-icon="plus"></span>收集<kbd id="shortcut"></kbd></button>
+        <span data-icon="globe"></span><div class="grow"><b id="title"></b><small id="summary"></small></div><button id="clip" class="accent"><span data-icon="plus"></span>收集<kbd id="shortcut"></kbd></button>
       </div>
       <div id="platform" class="row" hidden>
-        <button id="bookmarks"><span data-icon="folder"></span><span id="platformName"></span><span data-icon="external"></span></button>
-        <button id="organize" class="accent">收藏并整理</button>
+        <button id="bookmarks"><span data-icon="folder"></span><span id="platformName"></span><span data-icon="external"></span></button><button id="organize" class="accent">收藏并整理</button>
       </div>
     </section>
     <section id="picker" hidden>
-      <div class="row"><b id="pickerTitle"></b><button id="cancel">取消</button></div>
-      <div id="choices"></div>
-      <label id="tagField" class="row">标签<input id="tags" placeholder="用逗号分隔，最多 10 个"></label>
+      <div class="row"><b id="pickerTitle"></b><button id="cancel">取消</button></div><div id="choices"></div><label id="tagField" class="row">标签<input id="tags" placeholder="用逗号分隔，最多 10 个"></label>
       <div class="row"><small id="destination"></small><button id="save" class="accent"></button></div>
     </section>
   </main>

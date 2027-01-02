@@ -321,12 +321,7 @@ func (b *bridgeBackend) LibraryStatus(call *bridge.Call) (bridge.StatusPayload, 
 		specs := model.AllPlatforms()
 		platforms := make([]bridge.PlatformEntry, 0, len(specs))
 		for _, s := range specs {
-			platforms = append(platforms, bridge.PlatformEntry{
-				ID:          s.ID,
-				Label:       s.DisplayName,
-				Hosts:       append([]string(nil), s.Hosts...),
-				BookmarkURL: s.BookmarkURL,
-			})
+			platforms = append(platforms, bridge.PlatformEntry{ID: s.ID, Label: s.DisplayName, Hosts: append([]string(nil), s.Hosts...), BookmarkURL: s.BookmarkURL})
 		}
 		if b.ctrl.store == nil {
 			payload = bridge.StatusPayload{LibraryStatus: string(model.BridgeLibraryUnmounted), Platforms: platforms}
@@ -372,7 +367,6 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 	}
 	in.ExternalID = ingest.ClipMediaID(in)
 	if in.ExternalID != "" {
-		// 查重不应提前标记写入已开始。重复收藏的标签合并另走可取消的主线程提交。
 		lookup := in
 		lookup.Tags = nil
 		var duplicateID string
@@ -413,12 +407,8 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 		}
 	}
 	prepareMedia := h.prepareMedia
-	if prepareMedia == nil {
-		prepareMedia = h.prepareImage
-	}
-	if prepareMedia == nil {
-		prepareMedia = ingest.PrepareExternalMedia
-	}
+	when(prepareMedia == nil, func() { prepareMedia = h.prepareImage })
+	when(prepareMedia == nil, func() { prepareMedia = ingest.PrepareExternalMedia })
 	var ticket *ingest.IngestTicket
 	if err := b.ctrl.runBridgeOnMainReadOnly(reqCtx, call, func() error {
 		if b.ctrl.store == nil {
@@ -426,14 +416,10 @@ func (b *bridgeBackend) Clip(call *bridge.Call, req bridge.ClipRequest) (string,
 		}
 		var err error
 		beginTicket := h.beginMediaTicket
-		if in.Destination == "collection" || beginTicket == nil {
-			beginTicket = h.beginImageTicket
-		}
+		when(in.Destination == "collection" || beginTicket == nil, func() { beginTicket = h.beginImageTicket })
 		if beginTicket == nil {
 			beginTicket = b.ctrl.store.BeginExternalMediaTicket
-			if in.Destination == "collection" {
-				beginTicket = b.ctrl.store.BeginExternalImageTicket
-			}
+			when(in.Destination == "collection", func() { beginTicket = b.ctrl.store.BeginExternalImageTicket })
 		}
 		ticket, err = beginTicket(reqCtx)
 		return bridgeErrorFromCore(err)

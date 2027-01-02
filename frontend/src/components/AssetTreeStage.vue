@@ -2,20 +2,17 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { MountDTO } from '../types/ipc'
 import IconSvg from './IconSvg.vue'
-const props = defineProps<{ mounts: MountDTO[]; assetCount: number }>()
-const emit = defineEmits<{ 'select-mount': [mountUid: string]; 'show-all': [] }>()
+const props = defineProps<{ mounts: MountDTO[]; assetCount: number }>(); const emit = defineEmits<{ 'select-mount': [mountUid: string]; 'show-all': [] }>()
 const paused = ref(false), reducedMotion = ref(false), machinePaused = ref(document.documentElement.dataset.motionPaused === 'true'), hoveredUid = ref('')
 let media: MediaQueryList | null = null, paceObserver: MutationObserver | null = null
 const branches = computed(() => props.mounts.filter((m) => m.kind !== 'system_collections').map((mount, i, all) => {
   const ratio = all.length === 1 ? 0.5 : i / (all.length - 1)
   return { mount, x: 100 + ratio * 760, y: 110 + Math.abs(ratio - .5) * 100, leaves: Math.min(9, Math.max(2, Math.ceil(Math.sqrt(mount.itemCount)))) }
 }))
-const hovered = computed(() => props.mounts.find((m) => m.uid === hoveredUid.value))
-const mediaChanged = () => { reducedMotion.value = media?.matches ?? false }
+const hovered = computed(() => props.mounts.find((m) => m.uid === hoveredUid.value)); const mediaChanged = () => { reducedMotion.value = media?.matches ?? false }
 onMounted(() => {
   media = window.matchMedia('(prefers-reduced-motion: reduce)'); mediaChanged(); media.addEventListener('change', mediaChanged)
-  paceObserver = new MutationObserver(() => { machinePaused.value = document.documentElement.dataset.motionPaused === 'true' })
-  paceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-motion-paused'] })
+  paceObserver = new MutationObserver(() => { machinePaused.value = document.documentElement.dataset.motionPaused === 'true' }); paceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-motion-paused'] })
 })
 onBeforeUnmount(() => { media?.removeEventListener('change', mediaChanged); paceObserver?.disconnect() })
 </script>

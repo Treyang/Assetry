@@ -489,7 +489,6 @@ func beginTendederoFileDrag(w *mygo.Window, filePath, previewImgPath string, car
 	}
 	return beginNativeFilesDrag(w, []string{filePath}, previewImgPath, cardW, cardH, onEnd)
 }
-
 func beginNativeFilesDrag(w *mygo.Window, filePaths []string, previewImgPath string, cardW, cardH float32, onEnd func(uint)) (started bool) {
 	defer func() {
 		when(recover() != nil, func() { started = false })
@@ -528,9 +527,7 @@ func beginNativeFilesDrag(w *mygo.Window, filePaths []string, previewImgPath str
 	}
 	ev := nsApp.Send(sel("currentEvent"))
 	evType := 0
-	if ev != 0 {
-		evType = objc.Send[int](ev, sel("type"))
-	}
+	when(ev != 0, func() { evType = objc.Send[int](ev, sel("type")) })
 	if ev == 0 || (evType != nsEventTypeLeftMouseDown && evType != nsEventTypeLeftMouseDragged) {
 		if evCls == 0 {
 			return false

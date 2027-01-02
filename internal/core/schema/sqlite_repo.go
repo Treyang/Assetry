@@ -23,17 +23,18 @@ const (
 	sqliteConstraintCode = 19
 )
 
-type MigrateOptions struct{ LibraryUID string }
-type CorruptError struct{ Detail string }
-type v3BackfillTarget struct{ id, createdAtMs int64 }
+type (
+	MigrateOptions   struct{ LibraryUID string }
+	CorruptError     struct{ Detail string }
+	v3BackfillTarget struct{ id, createdAtMs int64 }
+)
 
 func (e *CorruptError) Error() string     { return "数据库损坏: " + e.Detail }
 func NewCorruptError(detail string) error { return &CorruptError{Detail: detail} }
 
 var (
-	sqliteMagicHeader = []byte("SQLite format 3\x00")
-	likeEscaper       = strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_")
-	// V1/V2 冻结迁移 SQL（SHA-256 锁定，严禁改字节）。
+	sqliteMagicHeader     = []byte("SQLite format 3\x00")
+	likeEscaper           = strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_")
 	v1MigrationStatements = []sqlite.Statement{{SQL: "CREATE TABLE items (\n    id            INTEGER PRIMARY KEY AUTOINCREMENT,\n    kind          TEXT NOT NULL,\n    storage       TEXT CHECK (storage IN ('managed','in_place','linked')),\n    rel_path      TEXT,\n    name          TEXT NOT NULL,\n    ext           TEXT,\n    size          INTEGER NOT NULL DEFAULT 0,\n    mtime         INTEGER,\n    inode         INTEGER,\n    sha256        TEXT,\n    source_path   TEXT,\n    url           TEXT,\n    body          TEXT,\n    note          TEXT,\n    created_at    INTEGER NOT NULL,\n    updated_at    INTEGER NOT NULL,\n    deleted_at    INTEGER,\n    trash_path    TEXT,\n    missing       INTEGER NOT NULL DEFAULT 0,\n    ocr_status    TEXT NOT NULL DEFAULT 'pending',\n    ocr_error     TEXT,\n    ocr_attempts  INTEGER NOT NULL DEFAULT 0,\n    thumb_status  TEXT NOT NULL DEFAULT 'pending'\n)"}, {SQL: "CREATE TABLE tags (\n    id    INTEGER PRIMARY KEY,\n    name  TEXT NOT NULL COLLATE NOCASE UNIQUE\n)"}, {SQL: "CREATE TABLE item_tags (\n    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,\n    tag_id  INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,\n    PRIMARY KEY (item_id, tag_id)\n)"}, {SQL: "CREATE TABLE ocr_text (\n    item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,\n    text    TEXT NOT NULL\n)"}, {SQL: "CREATE TABLE meta (\n    key   TEXT PRIMARY KEY,\n    value TEXT NOT NULL\n)"}, {SQL: `CREATE VIRTUAL TABLE items_fts USING fts5(body)`}, {SQL: `CREATE INDEX idx_items_kind ON items(kind)`}, {SQL: `CREATE INDEX idx_items_name ON items(name)`}, {SQL: `CREATE INDEX idx_items_missing ON items(missing)`}, {SQL: `CREATE INDEX idx_items_deleted ON items(deleted_at)`}, {SQL: `CREATE INDEX idx_items_ocr_status ON items(ocr_status)`}, {SQL: `CREATE INDEX idx_items_thumb_status ON items(thumb_status)`}, {SQL: `CREATE INDEX idx_item_tags_tag ON item_tags(tag_id)`}, {SQL: `CREATE UNIQUE INDEX idx_items_rel_path ON items(rel_path) WHERE rel_path IS NOT NULL AND deleted_at IS NULL`}}
 	v2MigrationStatements = []sqlite.Statement{{SQL: `ALTER TABLE items ADD COLUMN external_source TEXT`}, {SQL: `ALTER TABLE items ADD COLUMN external_id TEXT`}, {SQL: `ALTER TABLE items ADD COLUMN external_meta TEXT`}, {SQL: `CREATE UNIQUE INDEX idx_items_external_ref ON items(external_source, external_id) WHERE external_source IS NOT NULL AND external_id IS NOT NULL AND deleted_at IS NULL`}}
 	v6MigrationStatements = []sqlite.Statement{{SQL: `CREATE TABLE IF NOT EXISTS item_visual (item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, blurhash TEXT NOT NULL DEFAULT '', dominant_colors TEXT NOT NULL DEFAULT '[]', color_buckets TEXT NOT NULL DEFAULT '[]', src_mtime INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`}, {SQL: `CREATE TABLE IF NOT EXISTS item_triage (item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, snooze_until INTEGER NOT NULL DEFAULT 0, rediscovered_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`}, {SQL: `CREATE INDEX IF NOT EXISTS idx_item_triage_snooze ON item_triage(snooze_until) WHERE snooze_until > 0`}, {SQL: `CREATE TABLE IF NOT EXISTS item_embeddings (item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, space TEXT NOT NULL CHECK (space IN ('text', 'image')), model_key TEXT NOT NULL, dim INTEGER NOT NULL, scale REAL NOT NULL, vec BLOB NOT NULL, src_hash TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (item_id, space, model_key)) WITHOUT ROWID`}, {SQL: `CREATE INDEX IF NOT EXISTS idx_item_embeddings_model ON item_embeddings(space, model_key)`}}
@@ -65,7 +66,8 @@ func openAndRun(path string, readOnly bool, timeout time.Duration, openMsg strin
 	defer db.Close()
 	return fn(ctx, db)
 }
-func appendSchemaDiff(ctx context.Context, db *sqlite.DB, stmts []sqlite.Statement, preObjs [][3]string, cols [][2]string, dropIdx string, postObjs [][3]string) ([]sqlite.Statement, error) {
+func appendSchemaDiff(ctx context.Context, db *sqlite.DB, stmts []sqlite.Statement, preObjs [][3]string, cols [][2]string, dropIdx string, postObjs [][3]string) (_ []sqlite.Statement, err error) {
+	defer catchErr(&err)
 	addObjs := func(objs [][3]string) error {
 		for _, o := range objs {
 			if ok, err := sqliteObjectExists(ctx, db, o[0], o[1]); err != nil {
@@ -76,14 +78,10 @@ func appendSchemaDiff(ctx context.Context, db *sqlite.DB, stmts []sqlite.Stateme
 		}
 		return nil
 	}
-	if err := addObjs(preObjs); err != nil {
-		return nil, err
-	}
+	check(addObjs(preObjs))
 	if len(cols) > 0 {
 		existing, err := TableColumns(ctx, db, "items")
-		if err != nil {
-			return nil, fmt.Errorf("读取 items 表结构失败: %w", err)
-		}
+		checkf(err, "读取 items 表结构失败")
 		for _, c := range cols {
 			if !existing[c[0]] {
 				stmts = append(stmts, sqlite.Statement{SQL: c[1]})
@@ -142,11 +140,10 @@ func ApplyConnectionPragmas(ctx context.Context, db *sqlite.DB) error {
 	}
 	return nil
 }
-func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error {
+func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) (err error) {
+	defer catchErr(&err)
 	version, err := readDatabaseUserVersion(ctx, db)
-	if err != nil {
-		return fmt.Errorf("读取库结构版本失败: %w", err)
-	}
+	checkf(err, "读取库结构版本失败")
 	if version > DatabaseUserVersion {
 		return fmt.Errorf("库结构版本 %d 高于当前程序支持的 %d：请升级 AsseTry 后再打开该库（程序不会降级或改写更高版本的库）", version, DatabaseUserVersion)
 	}
@@ -171,20 +168,23 @@ func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) er
 		prefix     string
 		reuseDaily bool
 		run        func() error
-	}{
-		{1, "pre-v2", true, func() error {
-			stmts, err := pendingV2Statements(ctx, db)
-			if err != nil {
-				return err
-			}
-			return commitVersion(ctx, db, stmts, 2)
-		}},
-		{2, "pre-v3", true, func() error { return migrateToV3(ctx, db, opts) }},
-		{3, "pre-v4", false, func() error { return migrateToV4(ctx, db) }},
-		{4, "pre-v5", false, func() error { return migrateToV5(ctx, db) }},
-		{5, "pre-v6", false, func() error { return migrateToV6(ctx, db) }},
-		{6, "pre-v7", false, func() error { return migrateToV7(ctx, db) }},
-	} {
+	}{{1, "pre-v2", true, func() error {
+		stmts, err := pendingV2Statements(ctx, db)
+		if err != nil {
+			return err
+		}
+		return commitVersion(ctx, db, stmts, 2)
+	}}, {2, "pre-v3", true, func() error {
+		return migrateToV3(ctx, db, opts)
+	}}, {3, "pre-v4", false, func() error {
+		return migrateToV4(ctx, db)
+	}}, {4, "pre-v5", false, func() error {
+		return migrateToV5(ctx, db)
+	}}, {5, "pre-v6", false, func() error {
+		return migrateToV6(ctx, db)
+	}}, {6, "pre-v7", false, func() error {
+		return migrateToV7(ctx, db)
+	}}} {
 		if version != s.from {
 			continue
 		}
@@ -193,9 +193,7 @@ func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) er
 				return err
 			}
 		}
-		if err := s.run(); err != nil {
-			return err
-		}
+		check(s.run())
 		version++
 	}
 	return nil
@@ -254,15 +252,12 @@ func resolveV3LibraryUID(ctx context.Context, db *sqlite.DB, opts MigrateOptions
 	}
 	return identity.NewULID(time.Now()), nil
 }
-func migrateToV3(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error {
+func migrateToV3(ctx context.Context, db *sqlite.DB, opts MigrateOptions) (err error) {
+	defer catchErr(&err)
 	libraryUID, err := resolveV3LibraryUID(ctx, db, opts)
-	if err != nil {
-		return err
-	}
+	check(err)
 	columns, err := TableColumns(ctx, db, "items")
-	if err != nil {
-		return fmt.Errorf("读取 items 表结构失败: %w", err)
-	}
+	checkf(err, "读取 items 表结构失败")
 	var stmts []sqlite.Statement
 	hasUIDCol, querySQL := columns["uid"], `SELECT id, created_at FROM items ORDER BY id ASC`
 	if !hasUIDCol {
@@ -271,9 +266,7 @@ func migrateToV3(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error 
 		querySQL = `SELECT id, created_at, uid FROM items ORDER BY id ASC`
 	}
 	rows, err := db.Query(ctx, querySQL)
-	if err != nil {
-		return fmt.Errorf("读取待回填历史条目失败: %w", err)
-	}
+	checkf(err, "读取待回填历史条目失败")
 	targets := make([]v3BackfillTarget, 0, len(rows.Values))
 	for _, row := range rows.Values {
 		if len(row) < 2 {
@@ -306,19 +299,11 @@ func migrateToV3(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error 
 		stmts = append(stmts, sqlite.Statement{SQL: sqlBuf.String(), Args: append(args, inArgs...)})
 	}
 	updateEnd := len(stmts)
-	stmts, err = appendSchemaDiff(ctx, db, stmts, nil, nil, "", [][3]string{
-		{"index", "idx_items_uid", `CREATE UNIQUE INDEX idx_items_uid ON items(uid)`},
-		{"trigger", "trg_items_uid_required", "CREATE TRIGGER trg_items_uid_required\nBEFORE INSERT ON items\nWHEN NEW.uid IS NULL OR length(NEW.uid) <> 26 OR NEW.uid GLOB '*[^0-9A-HJ-KM-NP-TV-Z]*'\nBEGIN\n    SELECT RAISE(ABORT, 'items.uid 缺失或格式错误');\nEND"},
-		{"trigger", "trg_items_uid_immutable", "CREATE TRIGGER trg_items_uid_immutable\nBEFORE UPDATE OF uid ON items\nWHEN OLD.uid IS NOT NULL AND NEW.uid IS NOT OLD.uid\nBEGIN\n    SELECT RAISE(ABORT, 'items.uid 不可修改');\nEND"},
-	})
-	if err != nil {
-		return err
-	}
+	stmts, err = appendSchemaDiff(ctx, db, stmts, nil, nil, "", [][3]string{{"index", "idx_items_uid", `CREATE UNIQUE INDEX idx_items_uid ON items(uid)`}, {"trigger", "trg_items_uid_required", "CREATE TRIGGER trg_items_uid_required\nBEFORE INSERT ON items\nWHEN NEW.uid IS NULL OR length(NEW.uid) <> 26 OR NEW.uid GLOB '*[^0-9A-HJ-KM-NP-TV-Z]*'\nBEGIN\n    SELECT RAISE(ABORT, 'items.uid 缺失或格式错误');\nEND"}, {"trigger", "trg_items_uid_immutable", "CREATE TRIGGER trg_items_uid_immutable\nBEFORE UPDATE OF uid ON items\nWHEN OLD.uid IS NOT NULL AND NEW.uid IS NOT OLD.uid\nBEGIN\n    SELECT RAISE(ABORT, 'items.uid 不可修改');\nEND"}})
+	check(err)
 	stmts = append(stmts, sqlite.Statement{SQL: `INSERT OR IGNORE INTO meta(key, value) VALUES ('library_uid', ?)`, Args: []any{libraryUID}}, sqlite.Statement{SQL: "PRAGMA user_version = 3"})
 	results, err := db.Transaction(ctx, stmts)
-	if err != nil {
-		return fmt.Errorf("V3 增量迁移失败: %w", err)
-	}
+	checkf(err, "V3 增量迁移失败")
 	if len(results) != len(stmts) {
 		return fmt.Errorf("V3 增量迁移失败: 事务返回语句数异常 (got=%d want=%d)", len(results), len(stmts))
 	}
@@ -332,15 +317,7 @@ func migrateToV3(ctx context.Context, db *sqlite.DB, opts MigrateOptions) error 
 	return nil
 }
 func migrateToV4(ctx context.Context, db *sqlite.DB) error {
-	stmts, err := appendSchemaDiff(ctx, db, nil,
-		[][3]string{
-			{"table", "mounts", `CREATE TABLE mounts (id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('user','system_inbox','system_collections','legacy_library')), default_tier TEXT NOT NULL DEFAULT 'asset' CHECK (default_tier IN ('asset','source','mixed')), template TEXT NOT NULL DEFAULT 'gallery' CHECK (template IN ('gallery','journal','docs')), capability TEXT NOT NULL DEFAULT 'read_write' CHECK (capability IN ('read_only','managed_trash','read_write')), display_name TEXT NOT NULL, root_path TEXT NOT NULL, volume_uuid TEXT, root_dev INTEGER, root_inode INTEGER, legacy_library_uid TEXT, exclude_rules TEXT, state TEXT NOT NULL DEFAULT 'online' CHECK (state IN ('online','offline','removed')), sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_scan_at INTEGER)`},
-			{"table", "item_relations", `CREATE TABLE item_relations (from_uid TEXT NOT NULL, to_uid TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('derived_from','promoted_from','saved_from')), created_at INTEGER NOT NULL, PRIMARY KEY (from_uid, to_uid, kind))`},
-		},
-		[][2]string{{"mount_id", `ALTER TABLE items ADD COLUMN mount_id INTEGER REFERENCES mounts(id)`}, {"space", `ALTER TABLE items ADD COLUMN space TEXT`}, {"asset_tier", `ALTER TABLE items ADD COLUMN asset_tier TEXT CHECK (asset_tier IN ('asset','source'))`}, {"tier_locked", `ALTER TABLE items ADD COLUMN tier_locked INTEGER NOT NULL DEFAULT 0`}},
-		"idx_items_rel_path",
-		[][3]string{{"index", "idx_mounts_root", `CREATE UNIQUE INDEX idx_mounts_root ON mounts(root_path) WHERE state != 'removed'`}, {"index", "idx_mounts_legacy", `CREATE UNIQUE INDEX idx_mounts_legacy ON mounts(legacy_library_uid) WHERE legacy_library_uid IS NOT NULL`}, {"index", "idx_item_relations_to", `CREATE INDEX idx_item_relations_to ON item_relations(to_uid)`}, {"index", "idx_items_mount_rel_path", `CREATE UNIQUE INDEX idx_items_mount_rel_path ON items(COALESCE(mount_id, 0), rel_path) WHERE rel_path IS NOT NULL AND deleted_at IS NULL`}, {"index", "idx_items_mount", `CREATE INDEX idx_items_mount ON items(mount_id)`}, {"index", "idx_items_space", `CREATE INDEX idx_items_space ON items(space)`}, {"index", "idx_items_tier", `CREATE INDEX idx_items_tier ON items(asset_tier)`}, {"index", "idx_items_ext", `CREATE INDEX idx_items_ext ON items(ext)`}},
-	)
+	stmts, err := appendSchemaDiff(ctx, db, nil, [][3]string{{"table", "mounts", `CREATE TABLE mounts (id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('user','system_inbox','system_collections','legacy_library')), default_tier TEXT NOT NULL DEFAULT 'asset' CHECK (default_tier IN ('asset','source','mixed')), template TEXT NOT NULL DEFAULT 'gallery' CHECK (template IN ('gallery','journal','docs')), capability TEXT NOT NULL DEFAULT 'read_write' CHECK (capability IN ('read_only','managed_trash','read_write')), display_name TEXT NOT NULL, root_path TEXT NOT NULL, volume_uuid TEXT, root_dev INTEGER, root_inode INTEGER, legacy_library_uid TEXT, exclude_rules TEXT, state TEXT NOT NULL DEFAULT 'online' CHECK (state IN ('online','offline','removed')), sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_scan_at INTEGER)`}, {"table", "item_relations", `CREATE TABLE item_relations (from_uid TEXT NOT NULL, to_uid TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('derived_from','promoted_from','saved_from')), created_at INTEGER NOT NULL, PRIMARY KEY (from_uid, to_uid, kind))`}}, [][2]string{{"mount_id", `ALTER TABLE items ADD COLUMN mount_id INTEGER REFERENCES mounts(id)`}, {"space", `ALTER TABLE items ADD COLUMN space TEXT`}, {"asset_tier", `ALTER TABLE items ADD COLUMN asset_tier TEXT CHECK (asset_tier IN ('asset','source'))`}, {"tier_locked", `ALTER TABLE items ADD COLUMN tier_locked INTEGER NOT NULL DEFAULT 0`}}, "idx_items_rel_path", [][3]string{{"index", "idx_mounts_root", `CREATE UNIQUE INDEX idx_mounts_root ON mounts(root_path) WHERE state != 'removed'`}, {"index", "idx_mounts_legacy", `CREATE UNIQUE INDEX idx_mounts_legacy ON mounts(legacy_library_uid) WHERE legacy_library_uid IS NOT NULL`}, {"index", "idx_item_relations_to", `CREATE INDEX idx_item_relations_to ON item_relations(to_uid)`}, {"index", "idx_items_mount_rel_path", `CREATE UNIQUE INDEX idx_items_mount_rel_path ON items(COALESCE(mount_id, 0), rel_path) WHERE rel_path IS NOT NULL AND deleted_at IS NULL`}, {"index", "idx_items_mount", `CREATE INDEX idx_items_mount ON items(mount_id)`}, {"index", "idx_items_space", `CREATE INDEX idx_items_space ON items(space)`}, {"index", "idx_items_tier", `CREATE INDEX idx_items_tier ON items(asset_tier)`}, {"index", "idx_items_ext", `CREATE INDEX idx_items_ext ON items(ext)`}})
 	if err != nil {
 		return err
 	}
@@ -410,11 +387,10 @@ func sqliteObjectExists(ctx context.Context, db *sqlite.DB, kind, name string) (
 	c, _ := v.(int64)
 	return c > 0, err
 }
-func createPreMigrationBackup(ctx context.Context, db *sqlite.DB, now time.Time, prefix string, allowReuseDaily bool) error {
+func createPreMigrationBackup(ctx context.Context, db *sqlite.DB, now time.Time, prefix string, allowReuseDaily bool) (err error) {
+	defer catchErr(&err)
 	dbPath, err := mainDatabaseFilePath(ctx, db)
-	if err != nil {
-		return fmt.Errorf("读取主库文件位置失败: %w", err)
-	}
+	checkf(err, "读取主库文件位置失败")
 	if dbPath == "" {
 		return nil
 	}
@@ -429,26 +405,18 @@ func createPreMigrationBackup(ctx context.Context, db *sqlite.DB, now time.Time,
 			return fmt.Errorf("检查当日备份失败，已拒绝迁移: %w", err)
 		}
 	}
-	if err := os.MkdirAll(backupsDir, 0o755); err != nil {
-		return fmt.Errorf("创建迁移前副本目录失败，已拒绝迁移: %w", err)
-	}
+	checkf(os.MkdirAll(backupsDir, 0o755), "创建迁移前副本目录失败，已拒绝迁移")
 	if _, err := db.Query(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
 		return fmt.Errorf("迁移前检查点失败，无法生成可信的迁移前副本，已拒绝迁移: %w", err)
 	}
 	dst, err := nextPreMigrationBackupPath(backupsDir, now, prefix)
-	if err != nil {
-		return err
-	}
-	if err := libfs.StageFileToTemp(dbPath, dst+".tmp"); err != nil {
-		return fmt.Errorf("生成迁移前副本失败，已拒绝迁移: %w", err)
-	}
+	check(err)
+	checkf(libfs.StageFileToTemp(dbPath, dst+".tmp"), "生成迁移前副本失败，已拒绝迁移")
 	if err := os.Rename(dst+".tmp", dst); err != nil {
 		return libfs.RemoveResidual(dst+".tmp", fmt.Errorf("提交迁移前副本失败，已拒绝迁移: %w", err))
 	}
 	libfs.SyncDirBestEffort(backupsDir)
-	if err := VerifyAndCheckpointStagedDB(dst); err != nil {
-		return fmt.Errorf("迁移前副本校验失败，已拒绝迁移（库结构未改动）: %w", err)
-	}
+	checkf(VerifyAndCheckpointStagedDB(dst), "迁移前副本校验失败，已拒绝迁移（库结构未改动）")
 	return nil
 }
 func nextPreMigrationBackupPath(backupsDir string, now time.Time, prefix string) (string, error) {
@@ -523,8 +491,9 @@ func CheckDatabaseFile(path string) error {
 		return nil
 	})
 }
-func VerifyAndCheckpointStagedDB(stagedDB string) error {
-	if err := openAndRun(stagedDB, false, 15*time.Second, "打开备份副本失败", func(ctx context.Context, db *sqlite.DB) error {
+func VerifyAndCheckpointStagedDB(stagedDB string) (err error) {
+	defer catchErr(&err)
+	check(openAndRun(stagedDB, false, 15*time.Second, "打开备份副本失败", func(ctx context.Context, db *sqlite.DB) error {
 		if ok, msg := QuickCheck(ctx, db); !ok {
 			return fmt.Errorf("完整性检查未通过: %s", msg)
 		}
@@ -532,15 +501,11 @@ func VerifyAndCheckpointStagedDB(stagedDB string) error {
 			return fmt.Errorf("归并备份 WAL 失败: %w", err)
 		}
 		return nil
-	}); err != nil {
-		return err
-	}
+	}))
 	_ = os.Remove(stagedDB + "-wal")
 	_ = os.Remove(stagedDB + "-shm")
 	f, err := os.OpenFile(stagedDB, os.O_RDWR, 0)
-	if err != nil {
-		return fmt.Errorf("打开归并后备份文件失败: %w", err)
-	}
+	checkf(err, "打开归并后备份文件失败")
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("fsync 恢复文件失败: %w", err)
@@ -655,3 +620,26 @@ func SingleRuneKeyword(keywords []string) (string, bool) {
 	}
 	return "", false
 }
+
+type tryErr struct{ err error }
+
+func catchErr(errp *error) {
+	if r := recover(); r != nil {
+		if te, ok := r.(tryErr); ok {
+			*errp = te.err
+			return
+		}
+		panic(r)
+	}
+}
+func check(err error) {
+	if err != nil {
+		panic(tryErr{err})
+	}
+}
+func checkf(err error, format string, args ...any) {
+	if err != nil {
+		panic(tryErr{fmt.Errorf(format+": %w", append(args, err)...)})
+	}
+}
+func must[T any](v T, err error) T { check(err); return v }

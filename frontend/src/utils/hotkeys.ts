@@ -1,5 +1,4 @@
 import type { HotkeyBindingDTO, HotkeysPrefsDTO } from '../types/ipc'
-
 export type HotkeyActionKey = 'quickSearch' | 'quickNote' | 'toggleNotch'
 export const DEFAULT_HOTKEYS_PREFS: HotkeysPrefsDTO = { quickSearch: { enabled: true, accelerator: 'CmdOrCtrl+Shift+K' }, quickNote: { enabled: true, accelerator: 'CmdOrCtrl+Shift+N' }, toggleNotch: { enabled: true, accelerator: 'CmdOrCtrl+Shift+L' } }
 export const HOTKEY_ACTION_META: { key: HotkeyActionKey; actionId: 'quick_search' | 'quick_note' | 'toggle_notch'; label: string; hint: string }[] = [
@@ -33,8 +32,7 @@ export function acceleratorFromKeyEvent(ev: KeyCaptureInput): { accelerator: str
 export function findDuplicateHotkey(hotkeys: HotkeysPrefsDTO): string | null {
   const seen = new Map<string, string>()
   for (const item of HOTKEY_ACTION_META) {
-    const b = hotkeys[item.key]; if (!b?.enabled) continue
-    const acc = b.accelerator.trim().toLowerCase(); if (!acc) continue
+    const b = hotkeys[item.key]; if (!b?.enabled) continue; const acc = b.accelerator.trim().toLowerCase(); if (!acc) continue
     const prev = seen.get(acc); if (prev) return `快捷键 ${formatAcceleratorMac(b.accelerator)} 与「${prev}」重复，请更换`; seen.set(acc, item.label)
   }
   return null

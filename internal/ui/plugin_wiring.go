@@ -619,9 +619,7 @@ func (a *AppController) setPluginSlot(req facade.PluginSlotRequest) {
 func (a *AppController) hidePluginSlotFor(pluginID string) {
 	defer func() {
 		withLock(&a.pluginSlotMu, func() {
-			if a.pluginSlotFor == pluginID {
-				a.destroyPluginSlotLocked()
-			}
+			when(a.pluginSlotFor == pluginID, func() { a.destroyPluginSlotLocked() })
 			a.releaseEditorLocked(pluginID)
 		})
 	}()
@@ -669,7 +667,6 @@ func (a *AppController) ensurePluginSlotWebViewLocked(pluginID, pageID, pageRel 
 	if wvAlive(a.pluginSlotWV) && a.pluginSlotFor == pluginID && a.pluginLoadedURL == targetURL {
 		return a.pluginSlotWV
 	}
-	// 两个内置编辑器分别保留未提交的输入和光标。外部插件仍按原有协议回收。
 	if a.isBuiltinEditorLocked() {
 		if a.builtinEditors == nil {
 			a.builtinEditors = make(map[string]*mygo.WebView)
@@ -687,7 +684,6 @@ func (a *AppController) ensurePluginSlotWebViewLocked(pluginID, pageID, pageRel 
 		}
 	}
 	bgColor := pick(a.pluginHostInfo().Theme == "dark", "#090A0D", "#FFFFFF")
-
 	opts := mygo.WebViewOptions{URL: targetURL, BackgroundColor: bgColor, Page: mygo.PageOptions{Untrusted: true, Session: a.pluginSessionFor(pluginID)}}
 	if rules := a.compiledPluginRules(); rules != nil {
 		opts.Page.ContentRules = []*mygo.ContentRules{rules}
@@ -817,7 +813,6 @@ func (a *AppController) emitPluginContextToSlot() {
 	a.emitToPluginSlot("visibility", map[string]any{"visible": st.Visible})
 }
 func (a *AppController) emitPluginThemeToSlot() {
-	// 同步广播到当前插件槽、全部后台缓存内置编辑器以及迷你插件浮窗，保证字号/字体/主题严格实时一致。
 	var targets []*mygo.WebView
 	var st pluginSlotState
 	withLock(&a.pluginSlotMu, func() {

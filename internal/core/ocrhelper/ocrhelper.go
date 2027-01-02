@@ -666,11 +666,10 @@ func (w *poolWorker) readLine(deadline time.Time, maxBytes int) ([]byte, error) 
 		return bytes.TrimRight(out, "\r\n"), nil
 	}
 }
-func (w *poolWorker) writeLine(deadline time.Time, req OCRRequest) error {
+func (w *poolWorker) writeLine(deadline time.Time, req OCRRequest) (err error) {
+	defer catchErr(&err)
 	payload, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
+	check(err)
 	payload = append(payload, '\n')
 	w.mu.Lock()
 	stdin := w.stdin
@@ -682,9 +681,7 @@ func (w *poolWorker) writeLine(deadline time.Time, req OCRRequest) error {
 	for len(payload) > 0 {
 		n, wErr := stdin.Write(payload)
 		payload = payload[n:]
-		if wErr != nil {
-			return wErr
-		}
+		check(wErr)
 		if n == 0 {
 			return io.ErrShortWrite
 		}
@@ -721,3 +718,26 @@ func (p *Pool) Close() error {
 	})
 	return nil
 }
+
+type tryErr struct{ err error }
+
+func catchErr(errp *error) {
+	if r := recover(); r != nil {
+		if te, ok := r.(tryErr); ok {
+			*errp = te.err
+			return
+		}
+		panic(r)
+	}
+}
+func check(err error) {
+	if err != nil {
+		panic(tryErr{err})
+	}
+}
+func checkf(err error, format string, args ...any) {
+	if err != nil {
+		panic(tryErr{fmt.Errorf(format+": %w", append(args, err)...)})
+	}
+}
+func must[T any](v T, err error) T { check(err); return v }

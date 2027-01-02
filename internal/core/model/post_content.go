@@ -54,9 +54,7 @@ func ExtractUserPostNote(item AssetItem, post ExternalPostContent) string {
 	if strings.TrimSpace(item.ExternalPostText) == "" || postTextMatchesSnapshot(raw, post.Text) {
 		return ""
 	}
-	if p := parseLegacyTweetNote(raw); postTextMatchesSnapshot(p.Text, post.Text) &&
-		(p.AuthorHandle == "" || strings.EqualFold(p.AuthorHandle, strings.TrimSpace(post.AuthorHandle))) &&
-		(strings.TrimSpace(p.QuotedText) == "" || postTextMatchesSnapshot(p.QuotedText, post.QuotedText)) {
+	if p := parseLegacyTweetNote(raw); postTextMatchesSnapshot(p.Text, post.Text) && (p.AuthorHandle == "" || strings.EqualFold(p.AuthorHandle, strings.TrimSpace(post.AuthorHandle))) && (strings.TrimSpace(p.QuotedText) == "" || postTextMatchesSnapshot(p.QuotedText, post.QuotedText)) {
 		return ""
 	}
 	return raw
@@ -134,7 +132,9 @@ func isDecorativeRune(r rune) bool {
 	return (r >= 0x1F1E6 && r <= 0x1F1FF) || (r >= 0x1F300 && r <= 0x1FAFF) || (r >= 0x2600 && r <= 0x27BF) || r == 0xFE0F || r == 0x200D
 }
 func stripDecoration(s string) string {
-	return strings.TrimFunc(s, func(r rune) bool { return r == ' ' || isDecorativeRune(r) })
+	return strings.TrimFunc(s, func(r rune) bool {
+		return r == ' ' || isDecorativeRune(r)
+	})
 }
 func firstSentence(s string) string {
 	loc := sentenceBoundaryRe.FindStringIndex(s)
@@ -160,8 +160,7 @@ func firstSentence(s string) string {
 	return strings.TrimSpace(first + conn + second)
 }
 func truncateDisplayText(s string) string {
-	runes, hasCJK := []rune(s), ContainsCJK(s)
-	budget := 42
+	runes, hasCJK, budget := []rune(s), ContainsCJK(s), 42
 	if hasCJK {
 		budget = 26
 	}
@@ -241,8 +240,7 @@ func GeneratedXPostTitle(item ExternalSyncItem, altText string) string {
 	if c.Text == "" && c.QuotedText == "" && c.AltText == "" {
 		return ""
 	}
-	hasVideo := strings.EqualFold(item.MediaType, "video") || strings.EqualFold(item.MediaType, "animated_gif") || len(item.MediaItems) > 0
-	kind := mapOr(map[string]AssetKind{"image": AssetKindImage, "link": AssetKindLink}, item.Kind, AssetKindNote)
+	hasVideo, kind := strings.EqualFold(item.MediaType, "video") || strings.EqualFold(item.MediaType, "animated_gif") || len(item.MediaItems) > 0, mapOr(map[string]AssetKind{"image": AssetKindImage, "link": AssetKindLink}, item.Kind, AssetKindNote)
 	return SummarizeXPostTitle(c, "", kind, hasVideo, 0)
 }
 func TruncateRunes(s string, maxRunes int) string {

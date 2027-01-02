@@ -725,7 +725,6 @@ func (s *LibraryStore) SetItemOCR(id string, ocr model.OCRStatus) error {
 	s.invalidateSearchCache()
 	return nil
 }
-
 func (s *LibraryStore) clockNow() time.Time {
 	if s != nil && s.nowFn != nil {
 		return s.nowFn()

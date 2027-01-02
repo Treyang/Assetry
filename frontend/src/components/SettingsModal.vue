@@ -20,50 +20,42 @@ const preferences = ref<PreferencesDTO>({ ...EMPTY_PREFERENCES }), bridge = ref<
 const ai = ref<AISettings>({ version: 2, providers: [], features: {} }), aiWarning = ref(''), aiProgress = ref({ running: false, done: 0, total: 0, failed: 0, lastError: '' })
 const primaryProviderId = ref('p_default'), primaryProviderName = ref('默认接口'), primaryBaseUrl = ref(''), primaryApiKey = ref(''), primaryDefaultModel = ref(''), primaryTimeoutSec = ref(20)
 const fetchedModelIds = ref<string[]>([]), fetchedModelsAt = ref(0), titleSummaryEnabled = ref(false), embeddingModel = ref(''), embeddingProviderId = ref('')
-const showApiKey = ref(false), modelDrawerOpen = ref(false), modelSearchQuery = ref('')
-const embeddingStatus = ref<EmbeddingStatusDTO | null>(null), embeddingBusy = ref(false)
+const showApiKey = ref(false), modelDrawerOpen = ref(false), modelSearchQuery = ref(''); const embeddingStatus = ref<EmbeddingStatusDTO | null>(null), embeddingBusy = ref(false)
 const plugins = ref<PluginInfoDTO[]>([]), pluginsBusy = ref(false), approvalPlugin = ref<PluginInfoDTO | null>(null), uninstallTargetId = ref(''), uninstallRemoveData = ref(false)
 const captureStatus = ref<CaptureStatusDTO>({ enabled: true, active: false, targetDir: '', conflictKind: '', hasBackupLock: false }), captureBusy = ref(false)
 const desktopStatus = ref<DesktopIntegrationStatusDTO>({ packaged: false, openAtLogin: false, loginError: '', hotkeys: [] }), loginBusy = ref(false), recordingHotkey = ref<HotkeyActionKey | null>(null), hotkeyError = ref('')
 const { dialogRef: approvalDialogRef, outsideDown: approvalOutsideDown, outsideUp: approvalOutsideUp } = useNativeDialog(() => approvalPlugin.value !== null)
-const status = reactive<Record<string, string>>({}), themeModeRef = ref<HTMLElement | null>(null), themeModePillStyle = ref<Record<string, string> | null>(null), accentHexError = ref('')
-let prefTimer = 0, prefsDirty = false, loadSeq = 0
-function selectSection(next: Section) { if (section.value !== next) { flushPrefs(); showApiKey.value = false; modelDrawerOpen.value = false } initialOpenReveal.value = false; sectionDirection.value = sections.findIndex((i) => i.id === next) >= sections.findIndex((i) => i.id === section.value) ? 'forward' : 'back'; section.value = next }
+const status = reactive<Record<string, string>>({}), themeModeRef = ref<HTMLElement | null>(null), themeModePillStyle = ref<Record<string, string> | null>(null), accentHexError = ref(''); let prefTimer = 0, prefsDirty = false, loadSeq = 0
+function selectSection(next: Section) { if (section.value !== next) { flushPrefs(); showApiKey.value = false; modelDrawerOpen.value = false }; initialOpenReveal.value = false; sectionDirection.value = sections.findIndex((i) => i.id === next) >= sections.findIndex((i) => i.id === section.value) ? 'forward' : 'back'; section.value = next }
 function onThemeSegmentKeydown(e: KeyboardEvent) {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
   const btns = [...((e.currentTarget as HTMLElement | null)?.querySelectorAll<HTMLButtonElement>('button') ?? [])], i = btns.indexOf(document.activeElement as HTMLButtonElement)
   if (i < 0 || btns.length < 2) return; e.preventDefault(); const n = btns[(i + (e.key === 'ArrowRight' ? 1 : -1) + btns.length) % btns.length]; n.focus(); n.click()
 }
-const hotkeysView = computed(() => normalizeHotkeysPrefs(preferences.value.hotkeys))
-const ensureHotkeys = () => (preferences.value.hotkeys = normalizeHotkeysPrefs(preferences.value.hotkeys))
-const hotkeyStatusOf = (id: string) => desktopStatus.value.hotkeys.find((i) => i.action === id)
-const loadDesktopStatus = async () => { try { desktopStatus.value = await assetryClient.getDesktopIntegrationStatus() } catch {} }
+const hotkeysView = computed(() => normalizeHotkeysPrefs(preferences.value.hotkeys)); const ensureHotkeys = () => (preferences.value.hotkeys = normalizeHotkeysPrefs(preferences.value.hotkeys))
+const hotkeyStatusOf = (id: string) => desktopStatus.value.hotkeys.find((i) => i.action === id); const loadDesktopStatus = async () => { try { desktopStatus.value = await assetryClient.getDesktopIntegrationStatus() } catch {} }
 async function toggleOpenAtLogin(enabled: boolean) {
   if (loginBusy.value) return; loginBusy.value = true
   try { desktopStatus.value = await assetryClient.setOpenAtLogin({ enabled }); emit('toast', enabled ? '已开启开机自动启动（登录后静默驻留顶部刘海）' : '已关闭开机自动启动') }
   catch (e) { emit('toast', e instanceof Error ? e.message : '更新开机自动启动失败'); await loadDesktopStatus() } finally { loginBusy.value = false }
 }
 function toggleHotkeyEnabled(key: HotkeyActionKey, enabled: boolean) {
-  hotkeyError.value = ''; const next = normalizeHotkeysPrefs(preferences.value.hotkeys); next[key] = { ...next[key], enabled }
-  const dup = findDuplicateHotkey(next); if (dup) { hotkeyError.value = dup; emit('toast', dup); return }
+  hotkeyError.value = ''; const next = normalizeHotkeysPrefs(preferences.value.hotkeys); next[key] = { ...next[key], enabled }; const dup = findDuplicateHotkey(next); if (dup) { hotkeyError.value = dup; emit('toast', dup); return }
   ensureHotkeys()[key].enabled = enabled; prefsDirty = true; void savePrefs()
 }
-const startRecordingHotkey = (k: HotkeyActionKey) => { hotkeyError.value = ''; recordingHotkey.value = k }
-const stopRecordingHotkey = (k: HotkeyActionKey) => { if (recordingHotkey.value === k) recordingHotkey.value = null }
+const startRecordingHotkey = (k: HotkeyActionKey) => { hotkeyError.value = ''; recordingHotkey.value = k }; const stopRecordingHotkey = (k: HotkeyActionKey) => { if (recordingHotkey.value === k) recordingHotkey.value = null }
 function onHotkeyKeydown(key: HotkeyActionKey, e: KeyboardEvent) {
   if (recordingHotkey.value !== key) return; e.preventDefault(); e.stopPropagation()
   if (e.key === 'Escape') { recordingHotkey.value = null; hotkeyError.value = ''; return }
   const parsed = acceleratorFromKeyEvent(e); if (parsed.error) { hotkeyError.value = parsed.error; return }; if (!parsed.accelerator) return
-  const next = normalizeHotkeysPrefs(preferences.value.hotkeys); next[key] = { enabled: true, accelerator: parsed.accelerator }
-  const dup = findDuplicateHotkey(next); if (dup) { hotkeyError.value = dup; return }
+  const next = normalizeHotkeysPrefs(preferences.value.hotkeys); next[key] = { enabled: true, accelerator: parsed.accelerator }; const dup = findDuplicateHotkey(next); if (dup) { hotkeyError.value = dup; return }
   hotkeyError.value = ''; recordingHotkey.value = null; ensureHotkeys()[key] = next[key]; prefsDirty = true; void savePrefs()
 }
 const resetHotkeys = () => { hotkeyError.value = ''; recordingHotkey.value = null; preferences.value.hotkeys = structuredClone(DEFAULT_HOTKEYS_PREFS); prefsDirty = true; void savePrefs() }
 const captureStateText = computed(() => captureStatus.value.active ? '已接管' : captureStatus.value.conflictKind === 'tendedero_running' ? '检测到 Tendedero 正在运行' : captureStatus.value.conflictKind === 'custom_location' ? '自定义位置待确认' : captureStatus.value.enabled ? '未接管' : '已停用')
 const ensureCapturePrefs = () => (preferences.value.capture ??= { autoTakeover: true, allowOverrideCustom: false })
 const captureAutoTakeover = computed({ get: () => preferences.value.capture?.autoTakeover ?? true, set: (v: boolean) => { ensureCapturePrefs().autoTakeover = v } })
-const loadCaptureStatus = async () => { try { captureStatus.value = await assetryClient.getCaptureStatus() } catch {} }
-const onCaptureToggle = () => { flushPrefs(); window.setTimeout(() => void loadCaptureStatus(), 700) }
+const loadCaptureStatus = async () => { try { captureStatus.value = await assetryClient.getCaptureStatus() } catch {} }; const onCaptureToggle = () => { flushPrefs(); window.setTimeout(() => void loadCaptureStatus(), 700) }
 async function takeoverNow(confirmCustom: boolean) {
   if (captureBusy.value) return; captureBusy.value = true
   try { captureStatus.value = await assetryClient.setCaptureTakeover({ enabled: true, confirmCustomOverride: confirmCustom }); ensureCapturePrefs().autoTakeover = true; emit('toast', captureStatus.value.active ? '已接管截图，退出时自动还原' : (captureStatus.value.conflictMessage || '未接管，请查看下方状态')); emit('changed') }
@@ -71,15 +63,12 @@ async function takeoverNow(confirmCustom: boolean) {
 }
 async function restoreCaptureNow() {
   if (captureBusy.value) return; captureBusy.value = true
-  try { captureStatus.value = await assetryClient.restoreScreencaptureNow(); emit('toast', '已还原系统截图位置'); emit('changed') }
-  catch (e) { emit('toast', e instanceof Error ? e.message : '还原系统截图位置失败') } finally { captureBusy.value = false }
+  try { captureStatus.value = await assetryClient.restoreScreencaptureNow(); emit('toast', '已还原系统截图位置'); emit('changed') } catch (e) { emit('toast', e instanceof Error ? e.message : '还原系统截图位置失败') } finally { captureBusy.value = false }
 }
-const initials = computed(() => preferences.value.initials || Array.from(preferences.value.displayName.trim())[0] || 'A')
-const appearance = computed(() => resolveTheme(preferences.value))
+const initials = computed(() => preferences.value.initials || Array.from(preferences.value.displayName.trim())[0] || 'A'); const appearance = computed(() => resolveTheme(preferences.value))
 const themeMode = computed<PreferencesDTO['themeMode']>({ get: () => appearance.value.mode, set: (value) => { if (value) { preferences.value.themeMode = value; schedulePrefs() } } })
 async function measureThemeModePill() {
-  const c = themeModeRef.value; if (!c) { themeModePillStyle.value = null; return }
-  await nextTick(); const a = c.querySelector<HTMLElement>('button[aria-pressed="true"]')
+  const c = themeModeRef.value; if (!c) { themeModePillStyle.value = null; return }; await nextTick(); const a = c.querySelector<HTMLElement>('button[aria-pressed="true"]')
   themeModePillStyle.value = a && a.offsetWidth > 0 ? { width: `${a.offsetWidth}px`, height: `${a.offsetHeight}px`, transform: `translateX(${a.offsetLeft}px)`, top: `${a.offsetTop}px` } : null
 }
 watch([themeMode, () => props.open, section], () => void measureThemeModePill(), { immediate: true })
@@ -111,27 +100,17 @@ const migrateHub = () => props.libraryReadOnly ? undefined : withBusy(async () =
 const exportData = (kind: 'markdown' | 'json') => withBusy(async () => { const r = await (kind === 'markdown' ? assetryClient.exportCollectionsMarkdown() : assetryClient.exportMetadataJSON()); if (!r.canceled) emit('toast', `已导出 ${r.itemCount} 项到 ${r.outputPath}`) }, '导出失败')
 const revoke = () => withBusy(async () => { await assetryClient.revokeAllPairings(); bridge.value = await assetryClient.getBridgeStatus(); emit('toast', '已撤销全部扩展配对') }, '撤销配对失败')
 function syncModelForm(settings: AISettings) {
-  const titleBinding = settings.features?.title_summary
-  const embedBinding = settings.features?.embedding
-  const primary = (titleBinding?.provider_id ? settings.providers.find((p) => p.id === titleBinding.provider_id) : undefined) ?? settings.providers[0]
-  primaryProviderId.value = primary?.id || 'p_default'
-  primaryProviderName.value = primary?.name || '默认接口'
-  primaryBaseUrl.value = primary?.base_url ?? ''
-  primaryApiKey.value = primary?.api_key ?? ''
-  primaryTimeoutSec.value = primary?.timeout_sec || 20
+  const titleBinding = settings.features?.title_summary; const embedBinding = settings.features?.embedding
+  const primary = (titleBinding?.provider_id ? settings.providers.find((p) => p.id === titleBinding.provider_id) : undefined) ?? settings.providers[0]; primaryProviderId.value = primary?.id || 'p_default'
+  primaryProviderName.value = primary?.name || '默认接口'; primaryBaseUrl.value = primary?.base_url ?? ''; primaryApiKey.value = primary?.api_key ?? ''; primaryTimeoutSec.value = primary?.timeout_sec || 20
   primaryDefaultModel.value = (titleBinding?.provider_id === primary?.id ? titleBinding?.model : '') || primary?.default_model || primary?.enabled_models?.[0]?.id || ''
   fetchedModelIds.value = [...new Set([...(primary?.models?.ids ?? []), ...(primary?.enabled_models ?? []).map((m) => m.id), primaryDefaultModel.value].filter(Boolean))]
-  fetchedModelsAt.value = primary?.models?.fetched_at ?? 0
-  titleSummaryEnabled.value = Boolean(titleBinding?.enabled)
-  embeddingModel.value = embedBinding?.enabled ? (embedBinding.model ?? '') : ''
+  fetchedModelsAt.value = primary?.models?.fetched_at ?? 0; titleSummaryEnabled.value = Boolean(titleBinding?.enabled); embeddingModel.value = embedBinding?.enabled ? (embedBinding.model ?? '') : ''
   embeddingProviderId.value = embedBinding?.enabled ? (embedBinding.provider_id ?? '') : ''
 }
 function buildPrimaryProvider(): AIProvider {
-  const existing = ai.value.providers.find((p) => p.id === primaryProviderId.value)
-  const baseUrl = primaryBaseUrl.value.trim(), model = primaryDefaultModel.value.trim()
-  const timeout = Math.min(120, Math.max(1, Math.round(Number(primaryTimeoutSec.value) || 20)))
-  const ids = [...new Set(fetchedModelIds.value.filter(Boolean))]
-  const enabledModels = [...(existing?.enabled_models ?? [])]
+  const existing = ai.value.providers.find((p) => p.id === primaryProviderId.value); const baseUrl = primaryBaseUrl.value.trim(), model = primaryDefaultModel.value.trim()
+  const timeout = Math.min(120, Math.max(1, Math.round(Number(primaryTimeoutSec.value) || 20))); const ids = [...new Set(fetchedModelIds.value.filter(Boolean))]; const enabledModels = [...(existing?.enabled_models ?? [])]
   if (model && !enabledModels.some((m) => m.id === model)) enabledModels.unshift({ id: model })
   return {
     id: primaryProviderId.value || 'p_default',
@@ -145,15 +124,8 @@ function buildPrimaryProvider(): AIProvider {
     enabled_models: enabledModels,
   }
 }
-const filteredFetchedModels = computed(() => {
-  const q = modelSearchQuery.value.trim().toLowerCase()
-  return q ? fetchedModelIds.value.filter((id) => id.toLowerCase().includes(q)) : fetchedModelIds.value
-})
-function selectDefaultModel(id: string) {
-  primaryDefaultModel.value = id
-  modelDrawerOpen.value = false
-  status.provider = `已选中默认模型：${id}，点击底部「保存模型设置」生效。`
-}
+const filteredFetchedModels = computed(() => { const q = modelSearchQuery.value.trim().toLowerCase(); return q ? fetchedModelIds.value.filter((id) => id.toLowerCase().includes(q)) : fetchedModelIds.value })
+function selectDefaultModel(id: string) { primaryDefaultModel.value = id; modelDrawerOpen.value = false; status.provider = `已选中默认模型：${id}，点击底部「保存模型设置」生效。` }
 const refreshEmbeddingStatus = async () => { try { embeddingStatus.value = await assetryClient.getEmbeddingStatus() } catch {} }
 async function rebuildEmbeddings() {
   if (props.libraryReadOnly || embeddingBusy.value) return; embeddingBusy.value = true; status.embedding = ''
@@ -161,38 +133,22 @@ async function rebuildEmbeddings() {
   catch (e) { status.embedding = e instanceof Error ? e.message : '重建语义索引失败'; emit('toast', status.embedding) } finally { embeddingBusy.value = false }
 }
 const testAndFetchModels = () => withBusy(async () => {
-  const provider = buildPrimaryProvider()
-  const currentModel = primaryDefaultModel.value.trim()
+  const provider = buildPrimaryProvider(); const currentModel = primaryDefaultModel.value.trim()
   try {
-    const ids = await assetryClient.fetchAIModels(provider)
-    fetchedModelIds.value = ids
-    fetchedModelsAt.value = Date.now()
-    modelSearchQuery.value = ''
-    modelDrawerOpen.value = true
+    const ids = await assetryClient.fetchAIModels(provider); fetchedModelIds.value = ids; fetchedModelsAt.value = Date.now(); modelSearchQuery.value = ''; modelDrawerOpen.value = true
     if (currentModel && ids.includes(currentModel)) {
       status.provider = `连接成功：已获取 ${ids.length} 个可用模型，当前默认「${currentModel}」可用，可在下方抽屉切换。`
-    } else {
-      status.provider = `连接成功：已获取 ${ids.length} 个可用模型，请在下方默认模型抽屉中点选。`
-    }
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : '连接测试失败'
-    if (currentModel && /404|405|未返回可用模型列表/.test(msg)) {
-      status.provider = await assetryClient.testAIProvider(provider, currentModel)
-      return
-    }
-    throw e
-  }
+    } else { status.provider = `连接成功：已获取 ${ids.length} 个可用模型，请在下方默认模型抽屉中点选。` }
+  } catch (e) { const msg = e instanceof Error ? e.message : '连接测试失败'; if (currentModel && /404|405|未返回可用模型列表/.test(msg)) { status.provider = await assetryClient.testAIProvider(provider, currentModel); return }; throw e }
 }, '测试连通失败', 'provider')
 function clearModelConfig() {
   primaryBaseUrl.value = ''; primaryApiKey.value = ''; primaryDefaultModel.value = ''; primaryTimeoutSec.value = 20
   fetchedModelIds.value = []; fetchedModelsAt.value = 0; titleSummaryEnabled.value = false; embeddingModel.value = ''; embeddingProviderId.value = ''
-  showApiKey.value = false; modelDrawerOpen.value = false; modelSearchQuery.value = ''
-  status.provider = '已清空表单，点击「保存模型设置」后生效。'
+  showApiKey.value = false; modelDrawerOpen.value = false; modelSearchQuery.value = ''; status.provider = '已清空表单，点击「保存模型设置」后生效。'
 }
 const saveAI = () => withBusy(async () => {
   const baseUrl = primaryBaseUrl.value.trim(), apiKey = primaryApiKey.value.trim(), model = primaryDefaultModel.value.trim(), embedModel = embeddingModel.value.trim()
-  const hasPrimary = Boolean(baseUrl || apiKey || model || titleSummaryEnabled.value || embedModel)
-  const others = ai.value.providers.filter((p) => p.id !== primaryProviderId.value)
+  const hasPrimary = Boolean(baseUrl || apiKey || model || titleSummaryEnabled.value || embedModel); const others = ai.value.providers.filter((p) => p.id !== primaryProviderId.value)
   const providers = hasPrimary ? [buildPrimaryProvider(), ...others] : others
   const embedPid = embedModel ? (embeddingProviderId.value && providers.some((p) => p.id === embeddingProviderId.value) ? embeddingProviderId.value : (hasPrimary ? primaryProviderId.value : '')) : ''
   const next: AISettings = {
@@ -203,9 +159,7 @@ const saveAI = () => withBusy(async () => {
       embedding: { enabled: Boolean(embedModel), provider_id: embedPid, model: embedModel },
     },
   }
-  await assetryClient.saveAISettings(next)
-  ai.value = next; embeddingProviderId.value = embedPid
-  status.ai = '模型设置已保存'; emit('toast', status.ai); emit('changed')
+  await assetryClient.saveAISettings(next); ai.value = next; embeddingProviderId.value = embedPid; status.ai = '模型设置已保存'; emit('toast', status.ai); emit('changed')
 }, '模型设置保存失败', 'ai')
 const backfill = () => props.libraryReadOnly ? undefined : withBusy(async () => { const r = await assetryClient.startAISummaryBackfill(); aiProgress.value = { ...aiProgress.value, running: true, total: r.affected }; status.ai = r.message || '已加入摘要队列' }, '补生成启动失败', 'ai')
 const replacePlugin = (next: PluginInfoDTO) => { const i = plugins.value.findIndex((x) => x.id === next.id); if (i >= 0) plugins.value.splice(i, 1, next); else plugins.value = [...plugins.value, next] }
@@ -230,12 +184,10 @@ async function confirmUninstall() {
   const id = uninstallTargetId.value; if (!id || pluginsBusy.value) return; pluginsBusy.value = true
   try {
     const t = plugins.value.find((i) => i.id === id); await assetryClient.uninstallPlugin({ pluginId: id, removeData: uninstallRemoveData.value })
-    plugins.value = plugins.value.filter((i) => i.id !== id); uninstallTargetId.value = ''; uninstallRemoveData.value = false
-    emit('toast', `已卸载「${t?.name || id}」（已沉淀的正式资产文件不受影响）`); emit('changed')
+    plugins.value = plugins.value.filter((i) => i.id !== id); uninstallTargetId.value = ''; uninstallRemoveData.value = false; emit('toast', `已卸载「${t?.name || id}」（已沉淀的正式资产文件不受影响）`); emit('changed')
   } catch (e) { emit('toast', e instanceof Error ? e.message : '卸载插件失败') } finally { pluginsBusy.value = false }
 }
-const notchLine = computed(() => normalizeNotchLine(preferences.value.notchLine))
-const ensureNotchLine = () => (preferences.value.notchLine = normalizeNotchLine(preferences.value.notchLine))
+const notchLine = computed(() => normalizeNotchLine(preferences.value.notchLine)); const ensureNotchLine = () => (preferences.value.notchLine = normalizeNotchLine(preferences.value.notchLine))
 const defaultItemSize = computed({ get: () => notchLine.value.defaultItemSize, set: (v: TileSize) => { ensureNotchLine().defaultItemSize = v } })
 const orderedLineEntries = computed<NotchEntryDescriptorDTO[]>(() => {
   const line = notchLine.value, orderOf = (k: string) => line.entries.find((e) => e.key === k)?.order ?? Number.MAX_SAFE_INTEGER
@@ -252,12 +204,9 @@ async function load() {
   const seq = ++loadSeq
   try {
     const [prefs, bs, settings] = await Promise.all([assetryClient.getPreferences(), assetryClient.getBridgeStatus(), assetryClient.getAISettings()]); if (seq !== loadSeq) return
-    preferences.value = { ...EMPTY_PREFERENCES, ...prefs, notchLine: normalizeNotchLine(prefs.notchLine), availableNotchEntries: prefs.availableNotchEntries ?? [] }
-    emit('preferences-saved', preferences.value); bridge.value = bs
+    preferences.value = { ...EMPTY_PREFERENCES, ...prefs, notchLine: normalizeNotchLine(prefs.notchLine), availableNotchEntries: prefs.availableNotchEntries ?? [] }; emit('preferences-saved', preferences.value); bridge.value = bs
     ai.value = { ...settings.settings, providers: settings.settings.providers ?? [], features: settings.settings.features ?? {} }
-    syncModelForm(ai.value)
-    aiWarning.value = settings.loadWarning ?? ''; aiProgress.value = settings.progress
-    plugins.value = await assetryClient.listPlugins().catch(() => [])
+    syncModelForm(ai.value); aiWarning.value = settings.loadWarning ?? ''; aiProgress.value = settings.progress; plugins.value = await assetryClient.listPlugins().catch(() => [])
     void refreshEmbeddingStatus(); void loadCaptureStatus(); void loadDesktopStatus()
   } catch (e) { emit('toast', e instanceof Error ? e.message : '读取设置失败') }
 }
@@ -328,8 +277,7 @@ onBeforeUnmount(() => flushPrefs())
                   </div>
                   <div v-if="filteredFetchedModels.length" class="model-drawer-list scroller" role="listbox" aria-label="选择默认模型">
                     <button v-for="id in filteredFetchedModels" :key="id" type="button" role="option" class="model-option" :class="{ 'is-selected': primaryDefaultModel === id }" :aria-selected="primaryDefaultModel === id" @click="selectDefaultModel(id)">
-                      <span class="model-option-id">{{ id }}</span>
-                      <IconSvg v-if="primaryDefaultModel === id" name="check" :size="14" />
+                      <span class="model-option-id">{{ id }}</span><IconSvg v-if="primaryDefaultModel === id" name="check" :size="14" />
                     </button>
                   </div>
                   <p v-else class="model-drawer-empty">{{ fetchedModelIds.length ? '未找到匹配的模型名' : '填写 Base URL 与 API Key 后点击「测试连通」，自动识别接口并列出可用模型。' }}</p>

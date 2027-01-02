@@ -73,16 +73,13 @@ func (a *AppController) tickClothesline() {
 		return
 	}
 	mx, my, buttons, dragCount, metrics, ok := queryPointerAndDisplay()
-	// 与主窗 CSS 的两段独立栏保持一致。按住时不切换，避免打断拖动。
 	if w := a.vueWin; ok && buttons == 0 && winAlive(w) && w.IsVisible() {
 		b := w.Bounds()
 		x, y := mx-float32(b.X), my-float32(b.Y)
 		const edge = 50
 		ignore := x >= 0 && x < edge && y >= 0 && y < float32(b.Height) &&
 			(x >= 44 || (y >= float32(b.Height-100) && y < float32(b.Height-92)))
-		if ignore != w.IgnoresMouseEvents() {
-			w.SetIgnoreMouseEvents(ignore)
-		}
+		when(ignore != w.IgnoresMouseEvents(), func() { w.SetIgnoreMouseEvents(ignore) })
 	}
 	if !a.prefs.Notch.Enabled || !winAlive(a.notchWin) {
 		return
@@ -540,9 +537,7 @@ func (v *ViewState) NotchFilteredGroups(st *core.LibraryStore) []model.ItemGroup
 	items := st.FilterItemsView(model.ItemQuery{Text: q, UntaggedOnly: v.NotchFilterUntagged, Filter: model.SidebarFilter{Kind: model.FilterAll}})
 	kept := make([]model.AssetItem, 0, len(items))
 	for _, it := range items {
-		if !st.IsScreenshotItem(it) && !st.IsCollectionBoundItem(it) {
-			kept = append(kept, it)
-		}
+		when(!st.IsScreenshotItem(it) && !st.IsCollectionBoundItem(it), func() { kept = append(kept, it) })
 	}
 	items = kept
 	v.cachedRev, v.cachedQuery, v.cachedUntagged, v.cachedGroups = rev, q, v.NotchFilterUntagged, model.GroupItems(items)
@@ -968,7 +963,6 @@ func (a *AppController) renderMiniPopover(c *ui.Context, slot string) {
 			ui.Text(c, firstNonEmpty(title, "迷你浮窗")).FontSize(13).Bold().TextColor(ink).Shrink(1).MinWidth(0).SingleLine().Ellipsis("…")
 			ui.Box(c).Grow(1).MinWidth(0)
 			button("hold", pick(hold, "已钉住", "钉住"), hold, func() { a.toggleMiniHold(slot); a.invalidateMiniWindow(slot) })
-			// 快捷便签由页面保存草稿后打开便签板，挂线入口 ID 不是侧栏页 ID。
 			if slot != miniSlotPlugin || pid != plugin.BuiltinQuickNoteID {
 				button("main", "在主窗打开", false, func() {
 					if slot == miniSlotPlugin && pid != "" {

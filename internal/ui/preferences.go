@@ -200,7 +200,6 @@ func normalizeCollectionPlatforms(in []CollectionPlatformPref) []CollectionPlatf
 	}
 	out := make([]CollectionPlatformPref, 0, max(len(catalog), len(in)))
 	seen := make(map[string]bool, len(catalog)+len(in))
-	// 先按内置顺序保留（以用户已存开关与可补充域名/书签页为准，缺失内置项补默认）
 	byInput := make(map[string]CollectionPlatformPref, len(in))
 	for _, item := range in {
 		id := strings.ToLower(strings.TrimSpace(item.ID))
@@ -217,7 +216,6 @@ func normalizeCollectionPlatforms(in []CollectionPlatformPref) []CollectionPlatf
 			out = append(out, CollectionPlatformPref{ID: id, Label: b.Spec.DisplayName, Hosts: append([]string(nil), b.Spec.Hosts...), BookmarkURL: b.Spec.BookmarkURL, Enabled: b.DefaultEnabled, Builtin: true})
 		}
 	}
-	// 再追加用户自定义平台（上限 40 个）
 	for _, item := range in {
 		id := sanitizePlatformID(item.ID)
 		label := truncateRunes(strings.TrimSpace(item.Label), 32)
@@ -230,9 +228,7 @@ func normalizeCollectionPlatforms(in []CollectionPlatformPref) []CollectionPlatf
 		}
 		seen[id] = true
 		bm := strings.TrimSpace(item.BookmarkURL)
-		if bm != "" && !strings.HasPrefix(bm, "http://") && !strings.HasPrefix(bm, "https://") {
-			bm = "https://" + bm
-		}
+		when(bm != "" && !strings.HasPrefix(bm, "http://") && !strings.HasPrefix(bm, "https://"), func() { bm = "https://" + bm })
 		out = append(out, CollectionPlatformPref{ID: id, Label: label, Hosts: hosts, BookmarkURL: bm, Enabled: item.Enabled, Builtin: false})
 		if len(out) >= len(catalog)+40 {
 			break
@@ -405,14 +401,10 @@ func normalizeScreenshotCleanupRules(in *[]ScreenshotCleanupRulePref) *[]Screens
 	seen := make(map[string]bool, len(*in))
 	for i, r := range *in {
 		unit := strings.ToLower(strings.TrimSpace(r.Unit))
-		if unit != "day" {
-			unit = "month"
-		}
+		when(unit != "day", func() { unit = "month" })
 		val := clampOrd(r.Value, 1, pick(unit == "day", 3650, 120))
 		id := strings.TrimSpace(r.ID)
-		if id == "" {
-			id = fmt.Sprintf("rule-%d-%s-%d", i+1, unit, val)
-		}
+		when(id == "", func() { id = fmt.Sprintf("rule-%d-%s-%d", i+1, unit, val) })
 		if seen[id] {
 			continue
 		}

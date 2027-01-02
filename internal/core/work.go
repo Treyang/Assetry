@@ -8,14 +8,13 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/egoist/mygo/plugins/sqlite"
 	"io"
 	"mime"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 const workPrefix = "work_v1:"
@@ -115,9 +114,8 @@ func (s *LibraryStore) workFile(ref WorkRef) WorkFile {
 	}
 	return f
 }
-
-// 仅在调用线程读取受限根目录下的普通文件，核验与交付共用同一次读取。
-func (f WorkFile) copyTo(out io.Writer) (string, error) {
+func (f WorkFile) copyTo(out io.Writer) (_ string, err error) {
+	defer catchErr(&err)
 	if f.Problem != "" {
 		return "", fmt.Errorf("%s", f.Problem)
 	}
@@ -128,22 +126,13 @@ func (f WorkFile) copyTo(out io.Writer) (string, error) {
 			return "", err
 		}
 	} else {
-		root, err := os.OpenRoot(f.root)
-		if err != nil {
-			return "", err
-		}
+		root := must(os.OpenRoot(f.root))
 		defer root.Close()
-		info, err := root.Lstat(f.rel)
-		if err != nil {
-			return "", err
-		}
+		info := must(root.Lstat(f.rel))
 		if !info.Mode().IsRegular() {
 			return "", fmt.Errorf("只能读取普通文件")
 		}
-		file, err := root.Open(f.rel)
-		if err != nil {
-			return "", err
-		}
+		file := must(root.Open(f.rel))
 		defer file.Close()
 		before, err := file.Stat()
 		if err != nil || !os.SameFile(info, before) {
@@ -286,8 +275,6 @@ func (s *LibraryStore) PlanWork(e WorkEdit) (p WorkPlan, err error) {
 	}
 	return WorkPlan{edit: e, desk: d, target: i}, nil
 }
-
-// 文件读取和快照准备在主线程外完成，数据库只接收已核验的结果。
 func (p *WorkPlan) Prepare() (err error) {
 	defer catchErr(&err)
 	e := p.edit

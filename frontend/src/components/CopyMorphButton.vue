@@ -2,25 +2,16 @@
 import { onBeforeUnmount, ref } from 'vue'
 import IconSvg from './IconSvg.vue'
 import { COPY_MORPH_HOLD_MS } from '../utils/magneticSlider'
-
 const props = withDefaults(defineProps<{ label: string; icon?: 'copy' | 'link'; iconSize?: number; iconOnly?: boolean; disabled?: boolean; buttonClass?: string; action?: () => Promise<boolean> | boolean }>(), { icon: 'copy', iconSize: 18, iconOnly: false, disabled: false, buttonClass: 'btn btn-subtle', action: undefined })
-const emit = defineEmits<{ copy: []; 'copy-failed': [] }>()
-const copied = ref(false)
-let holdTimer = 0
+const emit = defineEmits<{ copy: []; 'copy-failed': [] }>(); const copied = ref(false); let holdTimer = 0
 function showCopied() { copied.value = true; window.clearTimeout(holdTimer); holdTimer = window.setTimeout(() => { copied.value = false }, COPY_MORPH_HOLD_MS) }
-async function onClick() {
-  if (props.disabled) return
-  if (props.action) { if (await props.action()) showCopied(); else emit('copy-failed'); return }
-  emit('copy')
-}
-onBeforeUnmount(() => window.clearTimeout(holdTimer))
-defineExpose({ showCopied })
+async function onClick() { if (props.disabled) return; if (props.action) { if (await props.action()) showCopied(); else emit('copy-failed'); return }; emit('copy') }
+onBeforeUnmount(() => window.clearTimeout(holdTimer)); defineExpose({ showCopied })
 </script>
 <template>
   <button type="button" :class="[buttonClass, 'copy-morph', { 'is-copied': copied, 'is-icon-only': iconOnly }]" :disabled="disabled" :title="iconOnly ? undefined : (copied ? '已复制' : label)" :data-tooltip="iconOnly ? (copied ? '已复制' : label) : undefined" :aria-label="copied ? '已复制' : label" @click="onClick">
     <span class="copy-morph-layer is-idle" aria-hidden="true"><IconSvg :name="icon" :size="iconSize" /><template v-if="!iconOnly">{{ label }}</template></span>
-    <span class="copy-morph-layer is-done" aria-hidden="true"><IconSvg name="check" :size="iconSize" /><template v-if="!iconOnly">已复制</template></span>
-    <span class="sr-only" role="status">{{ copied ? '已复制' : '' }}</span>
+    <span class="copy-morph-layer is-done" aria-hidden="true"><IconSvg name="check" :size="iconSize" /><template v-if="!iconOnly">已复制</template></span><span class="sr-only" role="status">{{ copied ? '已复制' : '' }}</span>
   </button>
 </template>
 <style scoped>

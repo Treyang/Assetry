@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// 检索派生数据随库保存。原文件尺寸、时间变更后重新读取，不写入标签或原文件。
 type mediaFacts struct {
 	Width, Height   int
 	Seconds         float64
@@ -39,10 +38,10 @@ func (d *dbStore) attachMediaFacts(ctx context.Context, items []model.AssetItem,
 	}
 	filter, args := scopeWhere("i.id", scope)
 	rows, err := d.db.Query(ctx, `SELECT i.uid,i.mtime,i.size,m.value FROM items i JOIN meta m ON m.key=?||i.uid`+filter, append([]any{factPrefix}, args...)...)
-	if err != nil {
+	if err != nil || len(rows.Values) == 0 {
 		return err
 	}
-	byUID := map[string]*model.AssetItem{}
+	byUID := make(map[string]*model.AssetItem, len(items))
 	for i := range items {
 		byUID[items[i].UID] = &items[i]
 	}
@@ -63,10 +62,7 @@ func (d *dbStore) attachMediaFacts(ctx context.Context, items []model.AssetItem,
 	}
 	return nil
 }
-
-// 和主色提取共用单并发队列，优先处理缺少缩略占位的素材。
 func (s *LibraryStore) NextVisualIndexJob() (VisualJob, bool, error) {
-	// 每批重新检查一次主色任务，避免每张历史图片都全表扫描。
 	if s.mediaFactsCursor >= len(s.baseItems) {
 		s.mediaFactsCursor = 0
 	}
@@ -113,42 +109,32 @@ func (s *LibraryStore) NextVisualIndexJob() (VisualJob, bool, error) {
 	}
 	return VisualJob{}, false, nil
 }
-func (s *LibraryStore) runMediaFacts(ctx context.Context, job VisualJob) (VisualInfo, error) {
+func (s *LibraryStore) runMediaFacts(ctx context.Context, job VisualJob) (_ VisualInfo, err error) {
+	defer catchErr(&err)
 	res, err := s.runHelper(ctx, job.Client, 15*time.Second, ocrhelper.OCRRequest{Op: "media_facts", Mode: job.Mode, Path: job.Path})
-	if err != nil {
-		return VisualInfo{}, err
-	}
+	check(err)
 	if res.Status != "ready" || strings.TrimSpace(res.Text) == "" {
 		return VisualInfo{}, fmt.Errorf("媒体属性不可用: %s", res.Error)
 	}
 	var f mediaFacts
-	if err = json.Unmarshal([]byte(res.Text), &f); err != nil {
-		return VisualInfo{}, err
-	}
+	check(json.Unmarshal([]byte(res.Text), &f))
 	f.Mtime, f.Size = job.Mtime, job.Size
 	return VisualInfo{Facts: f}, nil
 }
-func (s *LibraryStore) completeMediaFacts(job VisualJob, f mediaFacts, runErr error) error {
+func (s *LibraryStore) completeMediaFacts(job VisualJob, f mediaFacts, runErr error) (err error) {
+	defer catchErr(&err)
 	idx := s.findItemIndex(job.ItemID)
 	if idx < 0 || s.baseItems[idx].UID != job.UID || s.ItemAbsPath(s.baseItems[idx]) != job.Path {
 		return nil
 	}
 	if runErr != nil {
-		// 只在当前内存快照中跳过解码失败的文件，下次开库重试。
 		s.baseItems[idx].FactsReady = true
 		return runErr
 	}
-	if err := s.checkThumbQueueWritable("保存媒体属性"); err != nil {
-		return err
-	}
+	check(s.checkThumbQueueWritable("保存媒体属性"))
 	data, err := json.Marshal(f)
-	if err != nil {
-		return err
-	}
-	result, err := s.dbExec(`INSERT OR REPLACE INTO meta(key,value) SELECT ?,? FROM items WHERE uid=? AND COALESCE(mtime,0)=? AND size=? AND deleted_at IS NULL`, factPrefix+job.UID, string(data), job.UID, job.Mtime, job.Size)
-	if err != nil {
-		return err
-	}
+	check(err)
+	result := must(s.dbExec(`INSERT OR REPLACE INTO meta(key,value) SELECT ?,? FROM items WHERE uid=? AND COALESCE(mtime,0)=? AND size=? AND deleted_at IS NULL`, factPrefix+job.UID, string(data), job.UID, job.Mtime, job.Size))
 	if result.Changes == 0 {
 		return nil
 	}

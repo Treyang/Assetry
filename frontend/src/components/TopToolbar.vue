@@ -6,36 +6,20 @@ import { KIND_GROUP_OPTIONS, kindGroupLabel } from '../utils/format'
 import IconSvg from './IconSvg.vue'
 import MagneticSlider from './MagneticSlider.vue'
 const props = withDefaults(defineProps<{
-  allowSave?: boolean
-  query: string; kindGroup: KindGroup; inspectorOpen: boolean
-  mountViews?: MountViewOption[]; activeMountViewKey?: string
-  sidebarOpen?: boolean; gridView?: GridViewMode; gridDensity?: number; gridSize?: number; sortBy?: SearchSortBy
-  selectedColors?: string[]; semanticEnabled?: boolean
-  settingsOpen?: boolean; showViewOptions?: boolean
+  allowSave?: boolean; query: string; kindGroup: KindGroup; inspectorOpen: boolean; mountViews?: MountViewOption[]; activeMountViewKey?: string
+  sidebarOpen?: boolean; gridView?: GridViewMode; gridDensity?: number; gridSize?: number; sortBy?: SearchSortBy; selectedColors?: string[]; semanticEnabled?: boolean; settingsOpen?: boolean; showViewOptions?: boolean
 }>(), { sidebarOpen: true, showViewOptions: true, gridView: 'justified', gridDensity: 0.5, gridSize: 0.5, sortBy: 'newest', selectedColors: () => [], semanticEnabled: true, settingsOpen: false })
 const emit = defineEmits<{
-  'save-search': []
-  'update:query': [value: string]; 'update:kindGroup': [value: KindGroup]
-  'toggle-inspector': []; 'set-mount-view': [viewKey: string]
-  'toggle-sidebar': []; 'update:gridView': [value: GridViewMode]; 'update:gridDensity': [value: number]; 'update:gridSize': [value: number]
-  'update:sortBy': [value: SearchSortBy]; 'toggle-color': [color: string]
+  'save-search': []; 'update:query': [value: string]; 'update:kindGroup': [value: KindGroup]; 'toggle-inspector': []; 'set-mount-view': [viewKey: string]
+  'toggle-sidebar': []; 'update:gridView': [value: GridViewMode]; 'update:gridDensity': [value: number]; 'update:gridSize': [value: number]; 'update:sortBy': [value: SearchSortBy]; 'toggle-color': [color: string]
   'update:semanticEnabled': [value: boolean]; 'search-submit': []; 'view-options-open': [open: boolean]; 'kind-menu-open': [open: boolean]
 }>()
 // 借鉴 Pond sidebar-toggle/index.tsx：圆角框内竖线在展开（5.75..12.25）与收起（7.5..10.5）间以 180ms cubic-bezier(0.25, 0.1, 0.25, 1) 平滑伸缩，保留完美圆头描边。
-const toggleTargetInset = () => (props.sidebarOpen && !props.settingsOpen ? 5.75 : 7.5)
-const sidebarBarInset = ref(toggleTargetInset())
-let sidebarBarRaf = 0
+const toggleTargetInset = () => (props.sidebarOpen && !props.settingsOpen ? 5.75 : 7.5); const sidebarBarInset = ref(toggleTargetInset()); let sidebarBarRaf = 0
 function bezierEase(t: number) {
   // cubic-bezier(0.25, 0.1, 0.25, 1) 的牛顿迭代近似
-  const cx = 3 * 0.25, bx = 3 * (0.25 - 0.25) - cx, ax = 1 - cx - bx
-  const cy = 3 * 0.1, by = 3 * (1 - 0.1) - cy, ay = 1 - cy - by
-  let u = t
-  for (let i = 0; i < 6; i++) {
-    const x = ((ax * u + bx) * u + cx) * u - t
-    const dx = (3 * ax * u + 2 * bx) * u + cx
-    if (Math.abs(dx) < 1e-6) break
-    u = Math.max(0, Math.min(1, u - x / dx))
-  }
+  const cx = 3 * 0.25, bx = 3 * (0.25 - 0.25) - cx, ax = 1 - cx - bx; const cy = 3 * 0.1, by = 3 * (1 - 0.1) - cy, ay = 1 - cy - by; let u = t
+  for (let i = 0; i < 6; i++) { const x = ((ax * u + bx) * u + cx) * u - t; const dx = (3 * ax * u + 2 * bx) * u + cx; if (Math.abs(dx) < 1e-6) break; u = Math.max(0, Math.min(1, u - x / dx)) }
   return ((ay * u + by) * u + cy) * u
 }
 watch(() => props.sidebarOpen && !props.settingsOpen, () => {
@@ -43,43 +27,23 @@ watch(() => props.sidebarOpen && !props.settingsOpen, () => {
   if (sidebarBarRaf) { cancelAnimationFrame(sidebarBarRaf); sidebarBarRaf = 0 }
   const reduce = typeof window !== 'undefined' && (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || document.documentElement?.dataset?.motionPaused === 'true')
   if (typeof requestAnimationFrame === 'undefined' || reduce) { sidebarBarInset.value = to; return }
-  const from = sidebarBarInset.value
-  const start = performance.now()
-  const tick = (now: number) => {
-    const p = Math.min(1, (now - start) / 180)
-    sidebarBarInset.value = from + (to - from) * bezierEase(p)
-    if (p < 1) sidebarBarRaf = requestAnimationFrame(tick)
-    else sidebarBarRaf = 0
-  }
+  const from = sidebarBarInset.value; const start = performance.now()
+  const tick = (now: number) => { const p = Math.min(1, (now - start) / 180); sidebarBarInset.value = from + (to - from) * bezierEase(p); if (p < 1) sidebarBarRaf = requestAnimationFrame(tick); else sidebarBarRaf = 0 }
   sidebarBarRaf = requestAnimationFrame(tick)
 })
-const searchInput = ref<HTMLInputElement | null>(null), viewOptionsOpen = ref(false)
-const viewOptionsPanel = ref<HTMLElement | null>(null), viewOptionsTrigger = ref<HTMLButtonElement | null>(null)
-const kindMenuOpen = ref(false), kindTriggerRef = ref<HTMLButtonElement | null>(null), kindMenuRef = ref<HTMLElement | null>(null)
-const kindMenuStyle = ref<Record<string, string>>({}), kindHeadHeight = ref(26)
+const searchInput = ref<HTMLInputElement | null>(null), viewOptionsOpen = ref(false); const viewOptionsPanel = ref<HTMLElement | null>(null), viewOptionsTrigger = ref<HTMLButtonElement | null>(null)
+const kindMenuOpen = ref(false), kindTriggerRef = ref<HTMLButtonElement | null>(null), kindMenuRef = ref<HTMLElement | null>(null); const kindMenuStyle = ref<Record<string, string>>({}), kindHeadHeight = ref(26)
 function positionKindMenu() {
-  const trigger = kindTriggerRef.value
-  const wrap = trigger?.closest('.kind-select-wrap') as HTMLElement | null
-  const shell = trigger?.closest('.search-shell') as HTMLElement | null
+  const trigger = kindTriggerRef.value; const wrap = trigger?.closest('.kind-select-wrap') as HTMLElement | null; const shell = trigger?.closest('.search-shell') as HTMLElement | null
   if (!trigger || !wrap || !shell) return
-  const sr = shell.getBoundingClientRect()
-  const wr = wrap.getBoundingClientRect()
-  const width = Math.max(88, Math.round(wr.right - sr.left))
-  kindHeadHeight.value = Math.max(24, Math.round(sr.height - 2))
+  const sr = shell.getBoundingClientRect(); const wr = wrap.getBoundingClientRect(); const width = Math.max(88, Math.round(wr.right - sr.left)); kindHeadHeight.value = Math.max(24, Math.round(sr.height - 2))
   kindMenuStyle.value = { left: `${sr.left}px`, top: `${sr.top}px`, width: `${width}px`, '--kind-head-h': `${kindHeadHeight.value}px` }
 }
-const closeKindMenu = (restoreFocus = false) => {
-  if (!kindMenuOpen.value) return
-  kindMenuOpen.value = false
-  emit('kind-menu-open', false)
-  if (restoreFocus) kindTriggerRef.value?.focus({ preventScroll: true })
-}
+const closeKindMenu = (restoreFocus = false) => { if (!kindMenuOpen.value) return; kindMenuOpen.value = false; emit('kind-menu-open', false); if (restoreFocus) kindTriggerRef.value?.focus({ preventScroll: true }) }
 const toggleKindMenu = async () => {
   if (kindMenuOpen.value) { closeKindMenu(); return }
-  positionKindMenu(); kindMenuOpen.value = true; emit('kind-menu-open', true)
-  await nextTick()
-  const active = kindMenuRef.value?.querySelector<HTMLButtonElement>('button[aria-selected="true"]') ?? kindMenuRef.value?.querySelector<HTMLButtonElement>('button')
-  active?.focus({ preventScroll: true })
+  positionKindMenu(); kindMenuOpen.value = true; emit('kind-menu-open', true); await nextTick()
+  const active = kindMenuRef.value?.querySelector<HTMLButtonElement>('button[aria-selected="true"]') ?? kindMenuRef.value?.querySelector<HTMLButtonElement>('button'); active?.focus({ preventScroll: true })
 }
 const selectKindOption = (value: KindGroup) => { emit('update:kindGroup', value); closeKindMenu(true) }
 function onKindMenuKeydown(e: KeyboardEvent) {
@@ -87,10 +51,8 @@ function onKindMenuKeydown(e: KeyboardEvent) {
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
   const btns = [...(kindMenuRef.value?.querySelectorAll<HTMLButtonElement>('button[role="option"]') ?? [])]
   if (!btns.length) return
-  e.preventDefault()
-  const idx = btns.indexOf(document.activeElement as HTMLButtonElement)
-  const next = e.key === 'Home' ? 0 : e.key === 'End' ? btns.length - 1 : e.key === 'ArrowDown' ? (idx + 1) % btns.length : (idx - 1 + btns.length) % btns.length
-  btns[next]?.focus({ preventScroll: true })
+  e.preventDefault(); const idx = btns.indexOf(document.activeElement as HTMLButtonElement)
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? btns.length - 1 : e.key === 'ArrowDown' ? (idx + 1) % btns.length : (idx - 1 + btns.length) % btns.length; btns[next]?.focus({ preventScroll: true })
 }
 const onKindOutsideDown = (e: PointerEvent) => {
   if (!kindMenuOpen.value) return
@@ -106,8 +68,7 @@ const viewOptions: { value: GridViewMode; label: string; icon: 'view-masonry' | 
 const sortOptions: { value: SearchSortBy; label: string }[] = [
   { value: 'newest', label: '最新优先' }, { value: 'oldest', label: '最早优先' },
   { value: 'name_asc', label: '名称 A→Z' }, { value: 'name_desc', label: '名称 Z→A' }, { value: 'size_desc', label: '体积从大到小' },
-]
-const colorSwatches = ['#e62431', '#fb812e', '#fcb952', '#fadf2d', '#aaed2b', '#24c460', '#24c094', '#24bdae', '#26c3d9', '#1b92f4', '#5d68ec', '#8559ee', '#ad3eeb', '#d100d3', '#fb23a8']
+]; const colorSwatches = ['#e62431', '#fb812e', '#fcb952', '#fadf2d', '#aaed2b', '#24c460', '#24c094', '#24bdae', '#26c3d9', '#1b92f4', '#5d68ec', '#8559ee', '#ad3eeb', '#d100d3', '#fb23a8']
 const viewOptionsPosition = ref<Record<string, string>>({})
 function positionViewOptions() {
   const rect = viewOptionsTrigger.value?.getBoundingClientRect(); if (!rect) return
@@ -115,19 +76,10 @@ function positionViewOptions() {
 }
 // 视图调节面板：改用 Vue v-if + Teleport 自管浮层（与「全部类型」菜单同一套开关方式），
 // 规避原生 popover 叠加 CSS Anchor Positioning（position-area）后把 JS 计算的 left/top 当作相对锚点的偏移、导致面板被推到视口右侧之外的问题。
-const closeViewOptions = (restoreFocus = false) => {
-  if (!viewOptionsOpen.value) return
-  viewOptionsOpen.value = false
-  emit('view-options-open', false)
-  if (restoreFocus) viewOptionsTrigger.value?.focus({ preventScroll: true })
-}
+const closeViewOptions = (restoreFocus = false) => { if (!viewOptionsOpen.value) return; viewOptionsOpen.value = false; emit('view-options-open', false); if (restoreFocus) viewOptionsTrigger.value?.focus({ preventScroll: true }) }
 const toggleViewOptions = async () => {
   if (viewOptionsOpen.value) { closeViewOptions(); return }
-  positionViewOptions()
-  viewOptionsOpen.value = true
-  emit('view-options-open', true)
-  await nextTick()
-  viewOptionsPanel.value?.querySelector<HTMLElement>('button, select, input')?.focus({ preventScroll: true })
+  positionViewOptions(); viewOptionsOpen.value = true; emit('view-options-open', true); await nextTick(); viewOptionsPanel.value?.querySelector<HTMLElement>('button, select, input')?.focus({ preventScroll: true })
 }
 const onViewOptionsOutsideDown = (e: PointerEvent) => {
   if (!viewOptionsOpen.value) return
@@ -141,19 +93,15 @@ const submitSearch = (e: KeyboardEvent) => { if (!e.isComposing && e.keyCode !==
 const onSearchEscape = (e: KeyboardEvent) => { if (props.query) { e.preventDefault(); e.stopPropagation(); emit('update:query', '') } }
 function onSegmentKeydown(e: KeyboardEvent) {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-  const btns = [...((e.currentTarget as HTMLElement | null)?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
-  const i = btns.indexOf(document.activeElement as HTMLButtonElement); if (btns.length < 2 || i < 0) return
+  const btns = [...((e.currentTarget as HTMLElement | null)?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]; const i = btns.indexOf(document.activeElement as HTMLButtonElement); if (btns.length < 2 || i < 0) return
   e.preventDefault(); const next = btns[(i + (e.key === 'ArrowRight' ? 1 : -1) + btns.length) % btns.length]; next.focus(); next.click()
 }
 const mountSegmentsRef = ref<HTMLElement | null>(null), mountPillStyle = ref<Record<string, string> | null>(null)
 async function measureMountPill() {
-  const c = mountSegmentsRef.value; if (!c) { mountPillStyle.value = null; return }
-  await nextTick()
-  const a = c.querySelector<HTMLElement>('button[aria-pressed="true"]')
+  const c = mountSegmentsRef.value; if (!c) { mountPillStyle.value = null; return }; await nextTick(); const a = c.querySelector<HTMLElement>('button[aria-pressed="true"]')
   mountPillStyle.value = a && a.offsetWidth > 0 ? { width: `${a.offsetWidth}px`, height: `${a.offsetHeight}px`, transform: `translateX(${a.offsetLeft}px)`, top: `${a.offsetTop}px` } : null
 }
-let ro: ResizeObserver | null = null
-watch(() => [props.settingsOpen, props.activeMountViewKey, props.mountViews?.length], () => void measureMountPill())
+let ro: ResizeObserver | null = null; watch(() => [props.settingsOpen, props.activeMountViewKey, props.mountViews?.length], () => void measureMountPill())
 onMounted(() => { void measureMountPill(); window.addEventListener('pointerdown', onKindOutsideDown); window.addEventListener('pointerdown', onViewOptionsOutsideDown); window.addEventListener('keydown', onViewOptionsEscape); window.addEventListener('resize', onWindowResize); if (typeof ResizeObserver !== 'undefined') { ro = new ResizeObserver(() => void measureMountPill()); if (mountSegmentsRef.value) ro.observe(mountSegmentsRef.value) } })
 onBeforeUnmount(() => { if (sidebarBarRaf) { cancelAnimationFrame(sidebarBarRaf); sidebarBarRaf = 0 } ro?.disconnect(); window.removeEventListener('pointerdown', onKindOutsideDown); window.removeEventListener('pointerdown', onViewOptionsOutsideDown); window.removeEventListener('keydown', onViewOptionsEscape); window.removeEventListener('resize', onWindowResize); kindMenuOpen.value = false; emit('kind-menu-open', false); viewOptionsOpen.value = false; emit('view-options-open', false) })
 defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.value?.select() }, closeViewOptions: () => closeViewOptions() })
@@ -194,15 +142,7 @@ defineExpose({ focusSearch: () => { searchInput.value?.focus(); searchInput.valu
 .topbar .sidebar-toggle.is-active:hover:not(:disabled) { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); }
 .bar-left { display: flex; align-items: center; gap: var(--ds-space-md); min-width: 0; flex: 0 1 auto; overflow: hidden; }.bar-left .sidebar-toggle, .search-icon, .clear-query, .search-shell kbd, .semantic-toggle, .bar-right { flex-shrink: 0; }
 .drawer-nav { display: flex; flex: none; align-items: center; gap: var(--ds-space-md); }
-/* 18px Pond 收起边栏图标的外框右外沿（含描边半宽）距中心 (1.75 + 14.5 + 0.75 - 9) = 8px。
-   外框与抽屉各有一道细边，以分隔线中心为锚点，保证图标右边线与下面侧边栏右边线对齐。 */
-.drawer-nav.is-docked {
-  --toggle-right-edge-offset: 8px;
-  --drawer-border: var(--ds-border-width);
-  --drawer-edge: calc(var(--window-rail-width) + var(--window-left-track) + var(--drawer-border) / 2);
-  width: calc(var(--drawer-edge) - var(--traffic-inset) + var(--ds-size-xs) / 2 - var(--toggle-right-edge-offset));
-}
-/* 普通屏会把半像素细边绘制成一个物理像素。 */
+.drawer-nav.is-docked { --toggle-right-edge-offset: 8px; --drawer-border: var(--ds-border-width); --drawer-edge: calc(var(--window-rail-width) + var(--window-left-track) + var(--drawer-border) / 2); width: calc(var(--drawer-edge) - var(--traffic-inset) + var(--ds-size-xs) / 2 - var(--toggle-right-edge-offset)); }
 @media (resolution < 2dppx) { .drawer-nav.is-docked { --drawer-border: 1px; } }
 .drawer-nav.is-docked .sidebar-toggle { margin-left: auto; transform-origin: calc(50% + var(--toggle-right-edge-offset, 0px)) center; }
 .sidebar-toggle-glyph { display: block; flex-shrink: 0; }
@@ -249,7 +189,6 @@ html[data-motion-paused='true'] .vo-colors button, html[data-motion-paused='true
 @container (max-width: 640px) { .topbar { gap: var(--ds-space-xs); --traffic-inset: 138px; padding-right: var(--ds-space-sm); }.semantic-toggle { display: none; }.search-shell { min-width: 88px; flex-basis: 104px; }.bar-left h1 { max-width: 104px; }.mount-view-segments button { max-width: 72px; overflow: hidden; text-overflow: ellipsis; } }
 </style>
 <style>
-/* 「全部类型」一体化弹簧展开卡片：左右边缘与搜索框左沿、短竖线严格齐平，原地向下弹开。 */
 .kind-accordion { position: fixed; z-index: 160; display: flex; flex-direction: column; background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-strong); border-radius: var(--ds-radius-lg); box-shadow: var(--ds-shadow-menu); overflow: hidden; transform-origin: top center; user-select: none; --app-region: no-drag; -webkit-app-region: no-drag; }
 .kind-accordion-head { width: 100%; height: var(--kind-head-h, 26px); padding: 0 11px 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 4px; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-medium); line-height: 1; color: var(--ds-foreground-primary); white-space: nowrap; flex-shrink: 0; }
 .kind-accordion-label { flex: 1; text-align: left; }

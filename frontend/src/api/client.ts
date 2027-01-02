@@ -1,16 +1,11 @@
 import type * as T from '../types/ipc'
-
-export class DesktopDisconnectedError extends Error {
-  readonly code = 'DESKTOP_DISCONNECTED'
-  constructor(action = '执行该操作') { super(`未连接桌面端，暂时无法${action}`); this.name = 'DesktopDisconnectedError' }
-}
+export class DesktopDisconnectedError extends Error { readonly code = 'DESKTOP_DISCONNECTED'; constructor(action = '执行该操作') { super(`未连接桌面端，暂时无法${action}`); this.name = 'DesktopDisconnectedError' } }
 export const isDesktopConnected = () => typeof window !== 'undefined' && typeof window.mygo?.call === 'function'
 export function isOptionalIPCUnavailable(error: unknown): boolean {
   if (error instanceof DesktopDisconnectedError) return true
   const msg = error instanceof Error ? error.message : String(error ?? '')
   return /^(?:unknown|undefined|missing|unsupported|unregistered|not found)(?:\s+(?:ipc|desktop|bridge|mygo|go|binding))?\s+(?:method|function|handler|binding)\b/i.test(msg)
-    || /^(?:method|function|handler|binding)\b.*(?:not found|unknown|undefined|missing|unsupported|unregistered)/i.test(msg)
-    || /^Assetry\.[A-Za-z]+\s+(?:not found|unavailable)/i.test(msg)
+    || /^(?:method|function|handler|binding)\b.*(?:not found|unknown|undefined|missing|unsupported|unregistered)/i.test(msg) || /^Assetry\.[A-Za-z]+\s+(?:not found|unavailable)/i.test(msg)
 }
 async function callDesktop<R>(method: string, actionLabel: string, ...args: unknown[]): Promise<R> {
   if (!isDesktopConnected() || !window.mygo) throw new DesktopDisconnectedError(actionLabel)
@@ -19,7 +14,6 @@ async function callDesktop<R>(method: string, actionLabel: string, ...args: unkn
 const callVoid = async (method: string, label: string, ...args: unknown[]) => { await callDesktop<unknown>(method, label, ...args) }
 const rpc = <A extends unknown[], R>(method: string, label: string) => (...args: A) => callDesktop<R>(method, label, ...args)
 const vrpc = <A extends unknown[]>(method: string, label: string) => (...args: A) => callVoid(method, label, ...args)
-
 export const EMPTY_BOOTSTRAP: T.BootstrapDTO = { hubDataDir: '', isReadOnly: true, counts: { all: 0, assets: 0, collections: 0, untagged: 0 }, mounts: [], tags: [], canUndoDelete: false }
 export const EMPTY_NOTCH_LINE: T.NotchLinePrefsDTO = { entries: [], styleOverrides: {}, defaultItemSize: 'M', defaultItemSkin: 'clip-tag', pins: [], dismissed: [], clearedAt: 0 }
 export const EMPTY_CAPTURE_STATUS: T.CaptureStatusDTO = { enabled: true, active: false, targetDir: '', conflictKind: '', hasBackupLock: false }
@@ -31,7 +25,6 @@ export const EMPTY_PREFERENCES: T.PreferencesDTO = {
   capture: { autoTakeover: true, allowOverrideCustom: false },
   hotkeys: { quickSearch: { enabled: true, accelerator: 'CmdOrCtrl+Shift+K' }, quickNote: { enabled: true, accelerator: 'CmdOrCtrl+Shift+N' }, toggleNotch: { enabled: true, accelerator: 'CmdOrCtrl+Shift+L' } },
 }
-
 export function normalizeNotchLine(line: T.NotchLinePrefsDTO | null | undefined): T.NotchLinePrefsDTO {
   if (!line) return structuredClone(EMPTY_NOTCH_LINE)
   return {
@@ -54,14 +47,12 @@ function normalizeClientHotkeys(raw: T.HotkeysPrefsDTO | null | undefined): T.Ho
 export const normalizeCapturePrefs = (c: T.CapturePrefsDTO | null | undefined): T.CapturePrefsDTO => ({ autoTakeover: c?.autoTakeover ?? true, allowOverrideCustom: c?.allowOverrideCustom ?? false })
 export const normalizePlugins = (plugins: readonly T.PluginInfoDTO[] | null | undefined): T.PluginInfoDTO[] =>
   Array.isArray(plugins) ? plugins.map((p) => ({ ...p, permissions: p.permissions ?? [], grantedPermissions: p.grantedPermissions ?? [], warnings: p.warnings ?? [], sidebarPages: p.sidebarPages ?? [], mountViews: p.mountViews ?? [], inspectorSections: p.inspectorSections ?? [], notchEntries: p.notchEntries ?? [] })) : []
-
 function onEvent(event: string, handler: (raw: unknown) => void): () => void {
   if (typeof window === 'undefined' || typeof window.mygo?.on !== 'function') return () => {}
   const unsub = window.mygo.on(event, handler)
   return () => typeof unsub === 'function' ? unsub() : window.mygo?.off?.(event, handler)
 }
 const strField = (raw: unknown, key: string) => typeof raw === 'string' ? raw : String((raw as Record<string, unknown> | null)?.[key] ?? '')
-
 export const assetryClient = {
   isConnected: isDesktopConnected,
   async getBootstrap(): Promise<T.BootstrapDTO> {
@@ -148,8 +139,7 @@ export const assetryClient = {
   unignoreVisualPair: (uidA: string, uidB: string) => callDesktop<T.VisualPairResultDTO>('UnignoreVisualPair', '撤销忽略视觉相似对', { uidA, uidB }),
   listIgnoredDuplicatePairs: async (): Promise<T.IgnoredDuplicatePairsDTO> => {
     if (!isDesktopConnected()) return { pairs: [], count: 0 }
-    const raw = await callDesktop<T.IgnoredDuplicatePairsDTO>('ListIgnoredDuplicatePairs', '读取已忽略相似对')
-    const pairs = (raw.pairs ?? []).map((p) => ({ ...p, aTitle: p.aTitle ?? '', bTitle: p.bTitle ?? '' }))
+    const raw = await callDesktop<T.IgnoredDuplicatePairsDTO>('ListIgnoredDuplicatePairs', '读取已忽略相似对'); const pairs = (raw.pairs ?? []).map((p) => ({ ...p, aTitle: p.aTitle ?? '', bTitle: p.bTitle ?? '' }))
     return { pairs, count: pairs.length }
   },
   linkVisualPairAsRelated: (keepId: string, otherId: string) => callDesktop<T.VisualPairResultDTO>('LinkVisualPairAsRelated', '保留两份并关联', { keepId, otherId }),
@@ -157,8 +147,7 @@ export const assetryClient = {
   openItem: vrpc<[T.OpenItemReq]>('OpenItem', '打开条目'),
   startItemDrag: async (req: T.StartItemDragReq): Promise<T.StartItemDragResp> => {
     if (!isDesktopConnected()) return { started: false }
-    try { return await callDesktop<T.StartItemDragResp>('StartItemDrag', '拖出原文件', req) }
-    catch (err) { if (isOptionalIPCUnavailable(err)) return { started: false }; throw err }
+    try { return await callDesktop<T.StartItemDragResp>('StartItemDrag', '拖出原文件', req) } catch (err) { if (isOptionalIPCUnavailable(err)) return { started: false }; throw err }
   },
   copyRef: rpc<[T.CopyRefReq], T.CopyRefResp>('CopyRef', '复制引用'),
   retryOCR: vrpc<[string]>('RetryOCR', '重新识别文字'),

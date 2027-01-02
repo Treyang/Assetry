@@ -64,8 +64,6 @@ func (s *LibraryStore) PlanWorkExport(e WorkExport) (pkg WorkPackage, err error)
 	guardf(pkg.version.VersionNum == 0 && len(pkg.files) == 0 && len(pkg.marks) == 0, "请先选择要带走的资料或判断")
 	return pkg, nil
 }
-
-// 每次新建独占目录。任何一项校验失败都撤回这次输出，不替换旧文件。
 func (p WorkPackage) Write(dir string) (result string, err error) {
 	title := p.title
 	if libfs.ValidateMountEntryName(title) != nil || len(title) > 150 {
@@ -74,10 +72,7 @@ func (p WorkPackage) Write(dir string) (result string, err error) {
 	if !filepath.IsAbs(dir) {
 		return "", fmt.Errorf("请选择完整的导出目录")
 	}
-	root, e := os.MkdirTemp(dir, title+"-接续-")
-	if e != nil {
-		return "", e
-	}
+	root := must(os.MkdirTemp(dir, title+"-接续-"))
 	defer func() {
 		if err != nil {
 			if cleanup := os.RemoveAll(root); cleanup != nil {

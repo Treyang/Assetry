@@ -306,7 +306,6 @@ func (f *ImageFetcher) FetchVideo(parent context.Context, rawURL, title, referer
 	opts.AllowVideo = true
 	return (&ImageFetcher{opts: opts, proxyCache: f.proxyCache, proxyLoadedAt: f.proxyLoadedAt, proxyCacheOK: f.proxyCacheOK, allowLoopback: f.allowLoopback, skipDialAddressCheck: f.skipDialAddressCheck, dialOverride: f.dialOverride, tlsConfig: f.tlsConfig, envProxyOverride: f.envProxyOverride}).Fetch(parent, rawURL, title, referer)
 }
-
 func (f *ImageFetcher) readImageResponse(ctx context.Context, resp *http.Response, finalURL *url.URL, title string, pacOnly bool) (*FetchedImage, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -513,7 +512,6 @@ func sniffVideoExt(data []byte, contentType string) string {
 	}
 	return ""
 }
-
 func looksLikeTextOrHTML(data []byte) bool {
 	t := strings.TrimSpace(string(data[:min(len(data), 128)]))
 	return t == "" || t[0] == '<' || t[0] == '{' || t[0] == '['

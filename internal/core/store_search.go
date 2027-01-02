@@ -78,11 +78,17 @@ func (s *LibraryStore) ensureInvertedIndex() {
 	s.tagIndex, s.extIndex, s.invIndexRev = tagIdx, extIdx, s.searchRevision
 }
 func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) []model.AssetItem {
-	source := s.baseItems
-	fromBase := true
+	source, fromBase := s.baseItems, true
+	var candIdxs []int
 	if keywords := strings.Fields(strings.TrimSpace(q.Text)); len(keywords) > 0 {
-		source = s.searchHits(keywords)
-		fromBase = false
+		if idxs, fallback, useIdxs := s.searchHitIndices(keywords); useIdxs {
+			if len(idxs) == 0 {
+				return []model.AssetItem{}
+			}
+			candIdxs, fromBase = idxs, false
+		} else {
+			source, fromBase = fallback, false
+		}
 	}
 	var extSet, mountSet map[string]bool
 	if len(q.Exts) > 0 {
@@ -103,7 +109,6 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 			}
 		}
 	}
-	var candIdxs []int
 	if fromBase && len(source) > 256 && (len(q.Tags) > 0 || q.Filter.Kind == model.FilterByTag) {
 		s.ensureInvertedIndex()
 		var best []int
@@ -130,19 +135,11 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 			}
 		}
 	}
-	selective := candIdxs != nil || q.UntaggedOnly || q.KindGroup != "" || len(q.Tags) > 0 || len(extSet) > 0 || len(mountSet) > 0 || len(q.Colors) > 0 ||
-		(q.Filter.Kind != model.FilterAll && q.Filter.Kind != model.FilterMaterials)
-	initCap := len(source)
-	if candIdxs != nil {
-		initCap = len(candIdxs)
-	} else if selective && initCap > 256 {
-		initCap = 256
-	}
-	out := make([]model.AssetItem, 0, initCap)
 	loopLen := len(source)
 	if candIdxs != nil {
 		loopLen = len(candIdxs)
 	}
+	matchIdxs := make([]int, 0, min(loopLen, 256))
 	for li := 0; li < loopLen; li++ {
 		i := li
 		if candIdxs != nil {
@@ -161,10 +158,7 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 				continue
 			}
 		}
-		if (q.AssetTier != "" && item.AssetTier != q.AssetTier) ||
-			(len(mountSet) > 0 && !mountSet[item.MountUID]) ||
-			(q.KindGroup != "" && model.KindGroupOf(item.Kind) != q.KindGroup) ||
-			(len(extSet) > 0 && !extSet[model.NormalizeExt(item.Ext)]) {
+		if (q.AssetTier != "" && item.AssetTier != q.AssetTier) || (len(mountSet) > 0 && !mountSet[item.MountUID]) || (q.KindGroup != "" && model.KindGroupOf(item.Kind) != q.KindGroup) || (len(extSet) > 0 && !extSet[model.NormalizeExt(item.Ext)]) {
 			continue
 		}
 		if len(q.Tags) > 0 {
@@ -182,10 +176,16 @@ func (s *LibraryStore) filterItemsInternal(q model.ItemQuery, cloneResult bool) 
 		if (len(q.Colors) > 0 && !ColorMatches(item.DominantColors, q.Colors)) || !s.matchesSidebarFilterPtr(item, q.Filter) {
 			continue
 		}
-		if cloneResult {
-			out = append(out, cloneItem(*item))
-		} else {
-			out = append(out, *item)
+		matchIdxs = append(matchIdxs, i)
+	}
+	out := make([]model.AssetItem, len(matchIdxs))
+	if cloneResult {
+		for k, idx := range matchIdxs {
+			out[k] = cloneItem(source[idx])
+		}
+	} else {
+		for k, idx := range matchIdxs {
+			out[k] = source[idx]
 		}
 	}
 	sortItemsBy(out, q.SortBy)
@@ -271,21 +271,35 @@ func sortItemsBy(items []model.AssetItem, sortBy string) {
 		}
 	}
 }
-func (s *LibraryStore) searchHits(keywords []string) []model.AssetItem {
+func (s *LibraryStore) searchHitIndices(keywords []string) ([]int, []model.AssetItem, bool) {
 	key := strconv.FormatInt(s.searchRevision, 10) + "\x00" + strings.Join(keywords, " ")
-	if items, ok := s.searchCache[key]; ok {
-		return items
+	if idxs, ok := s.searchIdxCache[key]; ok {
+		return idxs, nil, true
 	}
-	items := s.runSearch(keywords, key)
+	if items, ok := s.searchCache[key]; ok {
+		return nil, items, false
+	}
+	idxs, items, useIdxs := s.runSearch(keywords, key)
+	if useIdxs {
+		if s.searchIdxCache == nil {
+			s.searchIdxCache = map[string][]int{}
+		}
+		s.searchIdxCache[key] = idxs
+		if s.searchCache == nil {
+			s.searchCache = map[string][]model.AssetItem{}
+		}
+		s.searchCache[key] = nil
+		return idxs, nil, true
+	}
 	if s.searchCache == nil {
 		s.searchCache = map[string][]model.AssetItem{}
 	}
 	s.searchCache[key] = items
-	return items
+	return nil, items, false
 }
-func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []model.AssetItem {
+func (s *LibraryStore) runSearch(keywords []string, cacheKey string) ([]int, []model.AssetItem, bool) {
 	if s.db == nil || s.CurrentLocation == nil {
-		return s.memorySearch(keywords)
+		return s.memorySearchIndices(keywords), nil, true
 	}
 	ctx, cancel := dbCtx()
 	defer cancel()
@@ -293,28 +307,28 @@ func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []model.Ass
 	hitIDs, err := ds.ftsSearchItemDBIDs(ctx, keywords)
 	if err != nil {
 		s.reportSearchError(err, cacheKey)
-		return s.memorySearch(keywords)
+		return s.memorySearchIndices(keywords), nil, true
 	}
 	if len(hitIDs) == 0 {
-		return nil
+		return nil, nil, true
 	}
 	s.ensureItemDBIDIndex()
-	out, allFound := make([]model.AssetItem, 0, len(hitIDs)), true
+	idxs, allFound := make([]int, 0, len(hitIDs)), true
 	for _, dbID := range hitIDs {
 		if idx, ok := s.itemIndexByDBID[dbID]; ok && idx >= 0 && idx < len(s.baseItems) {
-			out = append(out, s.baseItems[idx])
+			idxs = append(idxs, idx)
 		} else {
 			allFound = false
 			break
 		}
 	}
 	if allFound {
-		return out
+		return idxs, nil, true
 	}
 	items, err := ds.ftsSearchItems(ctx, keywords, *s.CurrentLocation)
 	if err != nil {
 		s.reportSearchError(err, cacheKey)
-		return s.memorySearch(keywords)
+		return s.memorySearchIndices(keywords), nil, true
 	}
 	if factsErr := ds.attachExternalFacts(ctx, items); factsErr != nil {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("读取外部条目标识失败：%v（本次搜索结果可能按单条展示）", factsErr))
@@ -322,22 +336,25 @@ func (s *LibraryStore) runSearch(keywords []string, cacheKey string) []model.Ass
 	for i := range items {
 		s.decorateLoadedItem(&items[i])
 	}
-	return items
+	return nil, items, false
 }
-func (s *LibraryStore) memorySearch(keywords []string) []model.AssetItem {
+func (s *LibraryStore) memorySearchIndices(keywords []string) []int {
 	tokens := make([]string, 0, len(keywords))
 	for _, kw := range keywords {
 		for _, tok := range strings.Fields(strings.ToLower(strings.TrimSpace(kw))) {
 			tokens = append(tokens, tok)
 		}
 	}
+	out := make([]int, 0, min(len(s.baseItems), 256))
 	if len(tokens) == 0 {
-		return s.baseItems
+		for i := range s.baseItems {
+			out = append(out, i)
+		}
+		return out
 	}
-	out := make([]model.AssetItem, 0, min(len(s.baseItems), 256))
 	for i := range s.baseItems {
 		if matchesTokensPtr(&s.baseItems[i], tokens) {
-			out = append(out, s.baseItems[i])
+			out = append(out, i)
 		}
 	}
 	return out
@@ -447,12 +464,8 @@ func containsFoldLower(s, lowerNeedle string) bool {
 	return false
 }
 func matchesTokensPtr(item *model.AssetItem, tokens []string) bool {
-	ocrText := item.OCR.ExtractedText()
 	for _, tok := range tokens {
-		if containsFoldLower(item.Title, tok) ||
-			containsFoldLower(item.Note, tok) ||
-			containsFoldLower(item.SourceURL, tok) ||
-			containsFoldLower(ocrText, tok) {
+		if containsFoldLower(item.Title, tok) || containsFoldLower(item.Note, tok) || containsFoldLower(item.SourceURL, tok) {
 			continue
 		}
 		inTag := false
@@ -462,7 +475,10 @@ func matchesTokensPtr(item *model.AssetItem, tokens []string) bool {
 				break
 			}
 		}
-		if !inTag {
+		if inTag {
+			continue
+		}
+		if item.OCR.Kind != model.OCRStatusReady || !containsFoldLower(item.OCR.Text, tok) {
 			return false
 		}
 	}
@@ -524,7 +540,9 @@ func (s *LibraryStore) ensureGroupIndex() {
 	for i, key := range order {
 		idxs := membersByKey[key]
 		if len(idxs) > 1 {
-			sort.SliceStable(idxs, func(a, b int) bool { return model.LessGroupMember(items[idxs[a]], items[idxs[b]]) })
+			sort.SliceStable(idxs, func(a, b int) bool {
+				return model.LessGroupMember(items[idxs[a]], items[idxs[b]])
+			})
 		}
 		members := make([]model.AssetItem, len(idxs))
 		for j, itemIdx := range idxs {

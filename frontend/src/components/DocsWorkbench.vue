@@ -18,8 +18,7 @@ const loadingText = ref(false), saving = ref(false), textMeta = ref<TextFileDTO 
 const docMode = ref<DocViewMode>('edit'), initialReveal = ref(false), previewAst = ref<MarkdownASTDTO | null>(null), previewError = ref(''), previewLoading = ref(false), viewModePillStyle = ref<Record<string, string> | null>(null)
 let loadSeq = 0, dirtyResolve: ((ok: boolean) => void) | null = null, dirtyDiscard = false, revealTimer = 0, hasRevealed = false, previewSeq = 0, previewTimer = 0, fileChangedUnsub: (() => void) | null = null
 const { dialogRef: dirtyDialogRef, outsideDown: dirtyOutsideDown, outsideUp: dirtyOutsideUp } = useNativeDialog(() => dirtyResolve !== null)
-const canWrite = computed(() => !props.libraryReadOnly && (!props.activeMount || isMountWritable(props.activeMount)))
-const canEdit = computed(() => canWrite.value && props.activeDetail?.canEditText === true)
+const canWrite = computed(() => !props.libraryReadOnly && (!props.activeMount || isMountWritable(props.activeMount))); const canEdit = computed(() => canWrite.value && props.activeDetail?.canEditText === true)
 const isDirty = computed(() => textMeta.value !== null && draft.value !== textMeta.value.content)
 const isTextCandidate = computed(() => Boolean(props.activeDetail?.relativePath && (['text', 'code', 'web', 'note'].includes(props.activeDetail.kind) || TEXT_EXT_RE.test(props.activeDetail.ext || props.activeDetail.relativePath))))
 const isMarkdown = computed(() => /\.(md|markdown)$/i.test(props.activeDetail?.relativePath ?? '') || /^\.?(md|markdown)$/i.test(props.activeDetail?.ext ?? ''))
@@ -28,8 +27,7 @@ const showPreview = computed(() => Boolean(textMeta.value && isMarkdown.value &&
 const storedDocMode = (): DocViewMode | '' => { try { const r = window.localStorage.getItem(DOC_MODE_STORAGE_KEY); return r === 'edit' || r === 'split' || r === 'preview' ? r : '' } catch { return '' } }
 const initDocMode = () => { docMode.value = !isMarkdown.value ? 'edit' : !canWrite.value ? 'preview' : (storedDocMode() || 'edit') }
 async function measureViewModePill() {
-  const c = viewModeRef.value; if (!c) { viewModePillStyle.value = null; return }
-  await nextTick(); const a = c.querySelector<HTMLElement>('button[aria-selected="true"]')
+  const c = viewModeRef.value; if (!c) { viewModePillStyle.value = null; return }; await nextTick(); const a = c.querySelector<HTMLElement>('button[aria-selected="true"]')
   viewModePillStyle.value = a && a.offsetWidth > 0 ? { width: `${a.offsetWidth}px`, height: `${a.offsetHeight}px`, transform: `translateX(${a.offsetLeft}px)`, top: `${a.offsetTop}px` } : null
 }
 watch([docMode, isMarkdown, () => Boolean(textMeta.value)], () => void measureViewModePill())
@@ -39,33 +37,28 @@ function setDocMode(mode: DocViewMode) {
 }
 function onViewModeKeydown(e: KeyboardEvent) {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-  const modes: DocViewMode[] = ['edit', 'split', 'preview'], i = modes.indexOf(docMode.value); if (i < 0) return
-  e.preventDefault(); setDocMode(modes[(i + (e.key === 'ArrowRight' ? 1 : -1) + modes.length) % modes.length])
+  const modes: DocViewMode[] = ['edit', 'split', 'preview'], i = modes.indexOf(docMode.value); if (i < 0) return; e.preventDefault(); setDocMode(modes[(i + (e.key === 'ArrowRight' ? 1 : -1) + modes.length) % modes.length])
   void nextTick(() => viewModeRef.value?.querySelector<HTMLButtonElement>('button[aria-selected="true"]')?.focus())
 }
 async function renderPreviewNow() {
   if (!textMeta.value) return
   const seq = ++previewSeq; previewLoading.value = true; previewError.value = ''
   try { const ast = await assetryClient.renderMarkdown({ itemId: textMeta.value.itemId, content: draft.value }); if (seq === previewSeq) previewAst.value = ast }
-  catch (e) { if (seq === previewSeq) previewError.value = e instanceof Error ? e.message : '预览渲染失败' }
-  finally { if (seq === previewSeq) previewLoading.value = false }
+  catch (e) { if (seq === previewSeq) previewError.value = e instanceof Error ? e.message : '预览渲染失败' } finally { if (seq === previewSeq) previewLoading.value = false }
 }
-const schedulePreview = () => { window.clearTimeout(previewTimer); previewTimer = window.setTimeout(() => void renderPreviewNow(), 150) }
-const onPreviewOpenExternal = (url: string) => { window.open(url, '_blank', 'noopener') }
+const schedulePreview = () => { window.clearTimeout(previewTimer); previewTimer = window.setTimeout(() => void renderPreviewNow(), 150) }; const onPreviewOpenExternal = (url: string) => { window.open(url, '_blank', 'noopener') }
 const clearDocument = () => { ++loadSeq; ++previewSeq; dirtyDiscard = false; textMeta.value = null; draft.value = ''; readError.value = ''; conflict.value = ''; previewAst.value = null; previewError.value = '' }
 async function loadDocument(id: string) {
   const seq = ++loadSeq; loadingText.value = true; readError.value = ''; conflict.value = ''
   try { const f = await assetryClient.readTextFile(id); if (seq === loadSeq) { dirtyDiscard = false; textMeta.value = f; draft.value = f.content } }
-  catch (e) { if (seq === loadSeq) { textMeta.value = null; draft.value = ''; readError.value = e instanceof Error ? e.message : '读取正文失败' } }
-  finally { if (seq === loadSeq) loadingText.value = false }
+  catch (e) { if (seq === loadSeq) { textMeta.value = null; draft.value = ''; readError.value = e instanceof Error ? e.message : '读取正文失败' } } finally { if (seq === loadSeq) loadingText.value = false }
 }
 const resolveDirtyChoice = (ok: boolean) => { if (ok) dirtyDiscard = true; dirtyResolve?.(ok); dirtyResolve = null }
 async function saveDocument(): Promise<boolean> {
   if (!textMeta.value || !canEdit.value || saving.value || !isDirty.value) return true
   saving.value = true; conflict.value = ''
   try {
-    const saved = draft.value
-    textMeta.value = await assetryClient.saveTextFile({ itemId: textMeta.value.itemId, content: saved, expected: { size: textMeta.value.size, mtimeNs: textMeta.value.mtimeNs, sha256: textMeta.value.sha256 } })
+    const saved = draft.value; textMeta.value = await assetryClient.saveTextFile({ itemId: textMeta.value.itemId, content: saved, expected: { size: textMeta.value.size, mtimeNs: textMeta.value.mtimeNs, sha256: textMeta.value.sha256 } })
     if (draft.value === saved) draft.value = textMeta.value.content
     emit('toast', '文档已保存'); emit('saved'); return true
   } catch (e) { const m = e instanceof Error ? e.message : '保存失败'; conflict.value = /conflict|冲突|modified|changed|外部/i.test(m) ? `文件已被外部修改：${m}` : m; return false }
@@ -73,9 +66,7 @@ async function saveDocument(): Promise<boolean> {
 }
 watch(() => props.activeDetail?.id, async (id, prev) => {
   if (id === prev) return
-  if (isDirty.value && !dirtyDiscard && !dirtyResolve) {
-    if (!await new Promise<boolean>((r) => { dirtyResolve = r })) { emit('navigate-item', prev ?? ''); return }
-  }
+  if (isDirty.value && !dirtyDiscard && !dirtyResolve) { if (!await new Promise<boolean>((r) => { dirtyResolve = r })) { emit('navigate-item', prev ?? ''); return } }
   if (id !== props.activeDetail?.id) return
   initDocMode(); if (!id || !isTextCandidate.value) clearDocument(); else void loadDocument(id)
 }, { immediate: true })
@@ -86,8 +77,7 @@ async function saveCopy() {
   try { await assetryClient.saveTextFileCopy({ itemId: textMeta.value.itemId, content: draft.value, expected: { size: textMeta.value.size, mtimeNs: textMeta.value.mtimeNs, sha256: textMeta.value.sha256 } }); emit('toast', '草稿已另存为不覆盖原文件的副本'); emit('saved'); await reload() }
   catch (e) { conflict.value = e instanceof Error ? e.message : '另存副本失败' } finally { saving.value = false }
 }
-watch(() => textMeta.value?.itemId, (id) => { if (id && showPreview.value) void renderPreviewNow() })
-watch(draft, () => { if (!isLargeText.value && showPreview.value) schedulePreview() })
+watch(() => textMeta.value?.itemId, (id) => { if (id && showPreview.value) void renderPreviewNow() }); watch(draft, () => { if (!isLargeText.value && showPreview.value) schedulePreview() })
 watch(computed(() => (isTextCandidate.value && textMeta.value ? textMeta.value.itemId : '')), (id) => { void assetryClient.watchDocument(id).catch(() => {}) }, { flush: 'post' })
 onMounted(() => {
   fileChangedUnsub = assetryClient.onFileChanged((e) => {

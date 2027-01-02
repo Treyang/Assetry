@@ -2,6 +2,7 @@ package core
 
 import (
 	"assetry/internal/core/model"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -140,5 +141,29 @@ func TestPersonalTagsFollowUndo(t *testing.T) {
 	}
 	if n, err := s.AddTagToItems([]string{a.ID}, "界面"); n != 0 || err != nil {
 		t.Fatalf("旧别名重复打标 %v %v", n, err)
+	}
+}
+
+func BenchmarkTagCatalogAndResolve(b *testing.B) {
+	store := newTestLibraryStore(b)
+	for i := 0; i < 40; i++ {
+		name := fmt.Sprintf("tag-%02d", i)
+		if _, err := store.CreateTag(name); err != nil {
+			b.Fatalf("CreateTag: %v", err)
+		}
+		if _, err := store.EditTag("aliases", name, fmt.Sprintf("alias-%02d-a, alias-%02d-b, alias-%02d-c", i, i, i)); err != nil {
+			b.Fatalf("EditTag aliases: %v", err)
+		}
+	}
+	queries := []string{"alias-00-a", "alias-19-b", "alias-39-c", "tag-25", "nonexistent-tag"}
+	b.ResetTimer()
+	for b.Loop() {
+		cat, err := store.TagCatalog()
+		if err != nil {
+			b.Fatalf("TagCatalog: %v", err)
+		}
+		for _, q := range queries {
+			_ = cat.Resolve(q)
+		}
 	}
 }

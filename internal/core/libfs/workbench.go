@@ -148,13 +148,12 @@ func validateEditableContent(content string) error {
 	}
 	return nil
 }
-func createExclusiveCollision(root, dir, base string, data []byte) (string, string, error) {
+func createExclusiveCollision(root, dir, base string, data []byte) (_ string, _ string, err error) {
+	defer catchErr(&err)
 	for n := 1; n <= 10000; n++ {
 		name := CollisionName(base, n)
 		dst := filepath.Join(dir, name)
-		if err := requireWithin(root, dst, "目标真实路径越出挂载目录，已拒绝"); err != nil {
-			return "", "", err
-		}
+		check(requireWithin(root, dst, "目标真实路径越出挂载目录，已拒绝"))
 		out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err != nil {
 			if errors.Is(err, os.ErrExist) {
@@ -162,9 +161,7 @@ func createExclusiveCollision(root, dir, base string, data []byte) (string, stri
 			}
 			return "", "", fmt.Errorf("独占创建文件失败: %w", err)
 		}
-		if err := copyIntoStagedFile(strings.NewReader(string(data)), out, dst); err != nil {
-			return "", "", err
-		}
+		check(copyIntoStagedFile(strings.NewReader(string(data)), out, dst))
 		SyncDirBestEffort(dir)
 		return name, dst, nil
 	}

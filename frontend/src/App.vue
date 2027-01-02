@@ -40,16 +40,12 @@ import { applyPreferencesTheme, resolveTheme } from './utils/theme'
 import { createDetailLoader, decideBackgroundRefresh } from './utils/refreshPolicy'
 import { cleanupRuleCutoffMs, DEFAULT_CLEANUP_RULES, screenshotCutoffMs } from './utils/screenshotCleanup'
 import { normalizeTreeNodes } from './utils/drawerTree'
-const connected = ref(isDesktopConnected()), miniHash = ref(window.location.hash)
-const miniEntry = computed(() => miniHash.value.match(/^#\/mini\/([a-z0-9-]+)$/)?.[1] ?? ''), isMini = computed(() => miniEntry.value !== '')
-const onHashChange = () => { miniHash.value = window.location.hash }
-let systemTheme: MediaQueryList | null = null, mountViewSeq = 0, bridgeTimer = 0, viewPrefTimer = 0
+const connected = ref(isDesktopConnected()), miniHash = ref(window.location.hash); const miniEntry = computed(() => miniHash.value.match(/^#\/mini\/([a-z0-9-]+)$/)?.[1] ?? ''), isMini = computed(() => miniEntry.value !== '')
+const onHashChange = () => { miniHash.value = window.location.hash }; let systemTheme: MediaQueryList | null = null, mountViewSeq = 0, bridgeTimer = 0, viewPrefTimer = 0
 const onSystemThemeChange = () => { if (resolveTheme(preferences.value).mode === 'system') applyPreferencesTheme(preferences.value) }
 const bootstrap = ref<BootstrapDTO>(structuredClone(EMPTY_BOOTSTRAP)), preferences = ref<PreferencesDTO>({ ...EMPTY_PREFERENCES })
 const bridge = ref<BridgeStatusDTO>({ running: false, port: 0, pairedCount: 0 }), corrupt = ref<CorruptStateDTO>({ isActive: false, errorText: '', latestBackupPath: '', readOnlyMode: false })
-const captureConflict = ref<CaptureStatusDTO | null>(null), captureConflictDismissed = ref(false)
-const activeRail = ref<RailSection>('library'), homeMode = ref(true)
-const toolbarRef = ref<InstanceType<typeof TopToolbar> | null>(null)
+const captureConflict = ref<CaptureStatusDTO | null>(null), captureConflictDismissed = ref(false); const activeRail = ref<RailSection>('library'), homeMode = ref(true); const toolbarRef = ref<InstanceType<typeof TopToolbar> | null>(null)
 const galleryRef = ref<InstanceType<typeof GalleryView> | null>(null), docsRef = ref<InstanceType<typeof DocsWorkbench> | null>(null), feedRef = ref<InstanceType<typeof CollectionsFeed> | null>(null)
 const treeByMount = reactive<Record<string, TreeNodeDTO[]>>({}), treeLoading = reactive<Record<string, boolean>>({})
 const selectedIds = shallowRef<Set<string>>(new Set()), primarySelectedId = ref<string | null>(null), lastAnchorId = ref<string | null>(null), lastPrimaryIndex = ref(-1)
@@ -58,10 +54,8 @@ const addMountOpen = ref(false), createNoteOpen = ref(false), noteJournalInitial
 // 截屏轻量抽屉的时间档位与过期清理模态（清理入口只给单个 <dialog>，关闭保留 ×）
 const screenshotRange = ref<ScreenshotRange>('all'), screenshotCleanupOpen = ref(false)
 // 去重中心：侧栏「未整理」下方唯一入口，点击切入主内容页 DedupView；0 组时置灰不可点。
-const dedupActive = ref(false), duplicateGroups = ref(0), dedupRefreshKey = ref(0)
-const tagDlgMode = ref<'' | TagMode>(''), tagDlgInitial = ref(''), smartViewEdit = ref<SmartView | null>(null)
-const ruleDlgMode = ref<'' | 'create' | 'edit'>(''), ruleDlgInitial = ref<ScreenshotCleanupRuleDTO | null>(null)
-const activeCleanupRuleId = ref(''), selectedCleanupRuleId = ref('')
+const dedupActive = ref(false), duplicateGroups = ref(0), dedupRefreshKey = ref(0); const tagDlgMode = ref<'' | TagMode>(''), tagDlgInitial = ref(''), smartViewEdit = ref<SmartView | null>(null)
+const ruleDlgMode = ref<'' | 'create' | 'edit'>(''), ruleDlgInitial = ref<ScreenshotCleanupRuleDTO | null>(null); const activeCleanupRuleId = ref(''), selectedCleanupRuleId = ref('')
 const renameMountTarget = ref<MountDTO | null>(null), propsMountTarget = ref<MountDTO | null>(null), dissolveMountTarget = ref<MountDTO | null>(null)
 const deleteConfirm = ref<PendingDeleteConfirm | null>(null), ctxMenu = reactive({ open: false, itemId: '', x: 0, y: 0 })
 const plugins = shallowRef<PluginInfoDTO[]>([]), activePluginPage = ref<OpenPluginPageEvent | null>(null), mountViewKey = ref('')
@@ -83,32 +77,24 @@ const currentNavSnapshot = (): NavHistoryEntry => ({
   settingsOpen: settingsOpen.value, settingsSection: settingsSection.value,
   pluginPage: activePluginPage.value ? { ...activePluginPage.value } : null,
 })
-const navHistory = useNavHistory(currentNavSnapshot())
-let restoringHistory = false
-const recordNavHistory = () => { if (!restoringHistory) navHistory.push(currentNavSnapshot()) }
+const navHistory = useNavHistory(currentNavSnapshot()); let restoringHistory = false; const recordNavHistory = () => { if (!restoringHistory) navHistory.push(currentNavSnapshot()) }
 function applyNavSnapshot(entry: NavHistoryEntry) {
   restoringHistory = true
   try {
-    relatedTag.value = ''
-    selectedTags.value = []; selectedTagsAny.value = []; selectedTagsNot.value = []
-    activeRail.value = entry.rail === 'collections' || entry.rail === 'extensions' || entry.rail === 'screenshots' ? entry.rail : 'library'
-    createdAfter.value = 0; screenshotRange.value = 'all'
-    homeMode.value = Boolean(entry.homeMode); settingsOpen.value = entry.settingsOpen; settingsSection.value = entry.settingsSection
-    const page = entry.pluginPage
+    relatedTag.value = ''; selectedTags.value = []; selectedTagsAny.value = []; selectedTagsNot.value = []
+    activeRail.value = entry.rail === 'collections' || entry.rail === 'extensions' || entry.rail === 'screenshots' ? entry.rail : 'library'; createdAfter.value = 0; screenshotRange.value = 'all'
+    homeMode.value = Boolean(entry.homeMode); settingsOpen.value = entry.settingsOpen; settingsSection.value = entry.settingsSection; const page = entry.pluginPage
     activePluginPage.value = page && sidebarPluginEntries.value.some(p => p.pluginId === page.pluginId && p.pageId === page.pageId) ? page : null
     if (!activePluginPage.value && activeRail.value === 'extensions') activeRail.value = entry.scope === 'collections' ? 'collections' : 'library'
-    sidebarOpen.value = !entry.homeMode && !activePluginPage.value && (entry.sidebarOpen ?? true)
-    activeScope.value = entry.scope; activeMountUid.value = entry.mountUid; activeSubPath.value = entry.subPath
-    activePlatform.value = entry.platform; scopePinned.value = entry.scopePinned; assetsOnly.value = entry.assetsOnly
-    void syncMountViewBinding(); void searchNow()
+    sidebarOpen.value = !entry.homeMode && !activePluginPage.value && (entry.sidebarOpen ?? true); activeScope.value = entry.scope; activeMountUid.value = entry.mountUid; activeSubPath.value = entry.subPath
+    activePlatform.value = entry.platform; scopePinned.value = entry.scopePinned; assetsOnly.value = entry.assetsOnly; void syncMountViewBinding(); void searchNow()
   } finally { restoringHistory = false }
 }
 const navBack = () => { const prev = navHistory.back(); if (prev) { stageDirection.value = 'back'; applyNavSnapshot(prev) } }
 const navForward = () => { const next = navHistory.forward(); if (next) { stageDirection.value = 'forward'; applyNavSnapshot(next) } }
 const handleSidebarToggle = () => {
   if (settingsOpen.value) closeSettings()
-  else if (homeMode.value) { homeMode.value = false; sidebarOpen.value = true; recordNavHistory() }
-  else if (activePluginPage.value) navBack()
+  else if (homeMode.value) { homeMode.value = false; sidebarOpen.value = true; recordNavHistory() } else if (activePluginPage.value) navBack()
   else toggleSidebar()
 }
 const closeSettings = () => { if (!settingsOpen.value) return; const prev = navHistory.back(); if (prev && !prev.settingsOpen) { stageDirection.value = 'back'; applyNavSnapshot(prev) } else { settingsOpen.value = false; recordNavHistory() } }
@@ -125,8 +111,7 @@ const { refreshScheduler, localWrite, subscribe: subscribeDesktopEvents, dispose
       })
       if (plan === 'skip') return
       if (plan === 'window') { void refreshWindow(anchorId); return }
-      invalidateSearch(); void searchNow(true, 'refresh')
-      return
+      invalidateSearch(); void searchNow(true, 'refresh'); return
     }
     invalidateSearch(); void Promise.all([refreshBootstrap(), searchNow(true, 'refresh'), refreshBridge(), refreshPlugins()])
   },
@@ -138,41 +123,31 @@ const { refreshScheduler, localWrite, subscribe: subscribeDesktopEvents, dispose
   onToastAction: (e) => { if (e.action === 'undo') void undoDelete(); dismissToast(e.id) },
   onDuplicatesFound: (e) => { void refreshDedupBadge(); showToast(`发现 ${e.count} 项与库内文件完全相同`, { action: 'open-dedup', durationMs: 6400 }) },
 })
-const activeMount = computed(() => activeScope.value === 'mount' ? bootstrap.value.mounts.find((m) => m.uid === activeMountUid.value) ?? null : null)
+const mountByUid = computed(() => new Map(bootstrap.value.mounts.map((m) => [m.uid, m]))); const activeMount = computed(() => activeScope.value === 'mount' ? mountByUid.value.get(activeMountUid.value) ?? null : null)
 // 截屏独立栏：截屏挂载是唯一入口，截屏条目永远不混入「全部 / 未整理 / 搜索 / 去重」。
 const screenshotsMount = computed(() => bootstrap.value.mounts.find((m) => m.kind === 'system_screenshots') ?? null)
-const screenshotStage = computed(() => activeScope.value === 'mount' && activeMount.value?.kind === 'system_screenshots')
-const screenshotCutoff = (range: ScreenshotRange) => screenshotCutoffMs(range)
+const screenshotStage = computed(() => activeScope.value === 'mount' && activeMount.value?.kind === 'system_screenshots'); const screenshotCutoff = (range: ScreenshotRange) => screenshotCutoffMs(range)
 const viewMode = computed(() => !isCrossLibrarySearch.value && activeScope.value === 'collections' ? 'collections' : !isCrossLibrarySearch.value && activeMount.value?.viewMode === 'docs' ? 'docs' : 'gallery')
 const cleanupRules = computed<ScreenshotCleanupRuleDTO[]>(() => Array.isArray(preferences.value.screenshotCleanupRules) ? preferences.value.screenshotCleanupRules : DEFAULT_CLEANUP_RULES)
 const selectedCleanupRule = computed<ScreenshotCleanupRuleDTO | null>(() => cleanupRules.value.find((r) => r.id === selectedCleanupRuleId.value) ?? null)
 const showInspector = computed(() => !dedupActive.value && inspectorEnabled.value && selectedIds.value.size === 1 && activeDetail.value !== null && viewMode.value !== 'docs' && !pluginStageActive.value)
-const mountByUid = computed(() => new Map(bootstrap.value.mounts.map((m) => [m.uid, m])))
 const isItemLocked = (item: ItemSummaryDTO | null) =>
   itemIsReadOnly(item, mountByUid.value, bootstrap.value.isReadOnly || !connected.value)
 const activeDetailReadOnly = computed(() => isItemLocked(activeDetail.value))
 const selectedReadOnly = computed(() => {
   if (bootstrap.value.isReadOnly || !connected.value) return true
   const map = groupById.value
-  for (const id of selectedIds.value) {
-    const g = map.get(id)
-    if (g && isItemLocked(g.cover)) return true
-  }
+  for (const id of selectedIds.value) { const g = map.get(id); if (g && isItemLocked(g.cover)) return true }
   return false
 })
-const ctxMenuItem = computed(() => ctxMenu.itemId ? groupById.value.get(ctxMenu.itemId)?.cover ?? null : null)
-const ctxMenuReadOnly = computed(() => isItemLocked(ctxMenuItem.value))
+const ctxMenuItem = computed(() => ctxMenu.itemId ? groupById.value.get(ctxMenu.itemId)?.cover ?? null : null); const ctxMenuReadOnly = computed(() => isItemLocked(ctxMenuItem.value))
 const defaultWritableMountUid = computed(() => (activeMount.value && isMountWritable(activeMount.value) ? activeMount.value.uid : writableAssetMounts(bootstrap.value.mounts).find((m) => m.kind === 'system_inbox')?.uid ?? writableAssetMounts(bootstrap.value.mounts)[0]?.uid ?? ''))
 const canSetTier = computed(() => {
   const map = groupById.value
-  for (const id of selectedIds.value) {
-    const g = map.get(id)
-    if (!g || g.cover.space === 'collection' || isScreenshotItem(g.cover, bootstrap.value.mounts)) return false
-  }
+  for (const id of selectedIds.value) { const g = map.get(id); if (!g || g.cover.space === 'collection' || isScreenshotItem(g.cover, bootstrap.value.mounts)) return false }
   return selectedIds.value.size > 0
 })
-const sidebarPluginEntries = computed(() => enabledSidebarPages(plugins.value))
-const activePluginKey = computed(() => activePluginPage.value ? `${activePluginPage.value.pluginId}/${activePluginPage.value.pageId}` : '')
+const sidebarPluginEntries = computed(() => enabledSidebarPages(plugins.value)); const activePluginKey = computed(() => activePluginPage.value ? `${activePluginPage.value.pluginId}/${activePluginPage.value.pageId}` : '')
 const currentMountViews = computed(() => {
   if (!plugins.value.length || !activeMount.value) return []
   const kinds = new Set<string>(), list = groups.value
@@ -185,108 +160,63 @@ const activeMountView = computed(() => activePluginPage.value ? null : currentMo
 const treeActive = computed(() => !isCrossLibrarySearch.value && !settingsOpen.value &&
   (homeMode.value || (!pluginStageActive.value && activeScope.value === 'assets' && viewMode.value === 'gallery')))
 const galleryStageVisible = computed(() => !settingsOpen.value && !(homeMode.value && !isCrossLibrarySearch.value) && !pluginStageActive.value && viewMode.value === 'gallery' && !(activeScope.value === 'assets' && !isCrossLibrarySearch.value))
-const pluginStageActive = computed(() => Boolean(activeMountView.value || activePluginPage.value))
-const inspectorPluginSections = computed(() => matchInspectorSections(plugins.value, activeDetail.value))
+const pluginStageActive = computed(() => Boolean(activeMountView.value || activePluginPage.value)); const inspectorPluginSections = computed(() => matchInspectorSections(plugins.value, activeDetail.value))
 const inspectorResizeHeights = computed(() => Object.fromEntries(inspectorPluginSections.value.flatMap((s) => pluginHeightsByPlugin[s.pluginId] ? [[s.key, pluginHeightsByPlugin[s.pluginId]]] : [])))
-const ModelPreview = defineAsyncComponent(() => import('./components/ModelPreview.vue'))
-const quickView = shallowRef<ItemSummaryDTO>()
+const ModelPreview = defineAsyncComponent(() => import('./components/ModelPreview.vue')); const quickView = shallowRef<ItemSummaryDTO>()
 // 详情已装载时把同一画布移入大页，复用相机、材质与 GPU 资源。
-const modelStage = reactive({ inspector: '', enlarged: computed(() => quickView.value?.mediaUrl || '') })
-provide('modelStage',modelStage)
+const modelStage = reactive({ inspector: '', enlarged: computed(() => quickView.value?.mediaUrl || '') }); provide('modelStage',modelStage)
 const previewBody = computed(() => {
   const item = quickView.value, detail = activeDetail.value
   if (!item || item.mediaUrl) return ''
   return (detail?.id === item.id && (detail.postText || detail.note)) || item.previewText || item.sourceUrl || item.title
 })
-provide('slidePosition', reactive({url:'', index:0}))
-const slideView = ref<InstanceType<typeof DocumentPreview>>()
-const { dialogRef: previewDialog } = useNativeDialog(() => !!quickView.value)
+provide('slidePosition', reactive({url:'', index:0})); const slideView = ref<InstanceType<typeof DocumentPreview>>(); const { dialogRef: previewDialog } = useNativeDialog(() => !!quickView.value)
 function previewKey(e: KeyboardEvent) {
   if (e.target instanceof HTMLInputElement) return
   if (['ArrowRight','ArrowDown','PageDown','ArrowLeft','ArrowUp','PageUp'].includes(e.key)) {
-    e.preventDefault()
-    slideView.value?.turn(['ArrowRight','ArrowDown','PageDown'].includes(e.key) ? 1 : -1)
-  } else if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) {
-    e.preventDefault()
-    quickView.value = undefined
-  }
+    e.preventDefault(); slideView.value?.turn(['ArrowRight','ArrowDown','PageDown'].includes(e.key) ? 1 : -1)
+  } else if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); quickView.value = undefined }
 }
-const editingFile = ref<TextFileDTO>()
-const draft = ref(''), savingFile = ref(false), saveError = ref('')
-const { dialogRef: fileDialog } = useNativeDialog(() => !!editingFile.value)
-function editFile(file: TextFileDTO) {
-  if (editingFile.value) return
-  editingFile.value = file
-  draft.value = file.content
-  saveError.value = ''
-}
+const editingFile = ref<TextFileDTO>(); const draft = ref(''), savingFile = ref(false), saveError = ref(''); const { dialogRef: fileDialog } = useNativeDialog(() => !!editingFile.value)
+function editFile(file: TextFileDTO) { if (editingFile.value) return; editingFile.value = file; draft.value = file.content; saveError.value = '' }
 async function saveFile() {
   if (savingFile.value || !editingFile.value) return
-  const {itemId, size, mtimeNs, sha256} = editingFile.value
-  savingFile.value = true
+  const {itemId, size, mtimeNs, sha256} = editingFile.value; savingFile.value = true
   try {
-    await assetryClient.saveTextFile({itemId,content:draft.value,expected:{size,mtimeNs,sha256}})
-    editingFile.value = undefined
-    await refreshAll(false)
+    await assetryClient.saveTextFile({itemId,content:draft.value,expected:{size,mtimeNs,sha256}}); editingFile.value = undefined; await refreshAll(false)
   } catch (err) { saveError.value = String(err) }
   finally { savingFile.value = false }
 }
 const workIds = ref<string[]>([]), workRevision = ref(0)
 const pluginSlotSuppressed = computed(() => workIds.value.length > 0 || !!quickView.value || !!editingFile.value || settingsOpen.value || addMountOpen.value || createNoteOpen.value || platformManagerOpen.value || screenshotCleanupOpen.value || dedupActive.value || Boolean(tagDlgMode.value) || Boolean(ruleDlgMode.value) || Boolean(deleteConfirm.value) || Boolean(renameMountTarget.value) || Boolean(propsMountTarget.value) || Boolean(dissolveMountTarget.value) || ctxMenu.open || viewOptionsOpen.value || kindMenuOpen.value)
-const hasActivePluginSlot = computed(() => !pluginSlotSuppressed.value && (pluginStageActive.value || (showInspector.value && inspectorPluginSectionOpen.value && inspectorPluginSections.value.length > 0)))
-let lastOverlayToastSent = false
-watch([toastStack, hasActivePluginSlot], ([stack, active]) => {
-  if (active && stack.length > 0) {
-    lastOverlayToastSent = true
-    void assetryClient.setOverlayToasts(stack.map((t) => ({ id: t.id, message: t.message, showUndo: Boolean(t.showUndo) })))
-  } else if (lastOverlayToastSent) {
-    lastOverlayToastSent = false
-    void assetryClient.setOverlayToasts([])
-  }
-}, { deep: true })
+const hasActivePluginSlot = computed(() => !pluginSlotSuppressed.value && (pluginStageActive.value || (showInspector.value && inspectorPluginSectionOpen.value && inspectorPluginSections.value.length > 0))); let lastOverlayToastSent = false
+watch([() => toastStack.value.length, () => toastStack.value[toastStack.value.length - 1]?.id ?? 0, hasActivePluginSlot], ([, , active]) => {
+  const stack = toastStack.value
+  if (active && stack.length > 0) { lastOverlayToastSent = true; void assetryClient.setOverlayToasts(stack.map((t) => ({ id: t.id, message: t.message, showUndo: Boolean(t.showUndo) }))) }
+  else if (lastOverlayToastSent) { lastOverlayToastSent = false; void assetryClient.setOverlayToasts([]) }
+})
 const toggleInspector = () => {
-  const opening = !inspectorEnabled.value
-  inspectorEnabled.value = opening
-  if (opening && selectedIds.value.size === 1 && primarySelectedId.value && activeDetail.value?.id !== primarySelectedId.value) {
-    loadDetail(primarySelectedId.value, true)
-  }
+  const opening = !inspectorEnabled.value; inspectorEnabled.value = opening
+  if (opening && selectedIds.value.size === 1 && primarySelectedId.value && activeDetail.value?.id !== primarySelectedId.value) { loadDetail(primarySelectedId.value, true) }
 }
 const persistViewPreferences = (patch: Partial<PreferencesDTO>) => { window.clearTimeout(viewPrefTimer); viewPrefTimer = window.setTimeout(() => void assetryClient.savePreferences({ ...preferences.value, ...patch }).then((p) => { preferences.value = p }, (e) => handleError(e, '保存视图偏好失败')), 240) }
 const syncEditingFocus = (e?: FocusEvent) => { const t = e?.target ?? document.activeElement; isEditingKeyFocus.value = isEditableElement(t) || (t instanceof HTMLElement && Boolean(t.closest('[contenteditable]:not([contenteditable="false"])'))) }
 const selectScopeDirectional = (s: ScopeType) => { stageDirection.value = 'forward'; selectScope(s) }
 // 切换截屏时间档位：只改 created_at 上下界并重查，不离开截屏挂载范围。
-function applyScreenshotRange(range: ScreenshotRange) {
-  activeCleanupRuleId.value = ''
-  createdBefore.value = 0
-  screenshotRange.value = range
-  createdAfter.value = screenshotCutoff(range)
-  void searchNow()
-}
-function selectCleanupRule(rule: ScreenshotCleanupRuleDTO) {
-  activeCleanupRuleId.value = rule.id
-  createdAfter.value = 0
-  createdBefore.value = cleanupRuleCutoffMs(rule)
-  void searchNow()
-}
-function toggleCleanupRuleDot(ruleId: string) {
-  selectedCleanupRuleId.value = selectedCleanupRuleId.value === ruleId ? '' : ruleId
-}
-function openScreenshotCleanupFromRail() {
-  if (!selectedCleanupRule.value) return
-  screenshotCleanupOpen.value = true
-}
+function applyScreenshotRange(range: ScreenshotRange) { activeCleanupRuleId.value = ''; createdBefore.value = 0; screenshotRange.value = range; createdAfter.value = screenshotCutoff(range); void searchNow() }
+function selectCleanupRule(rule: ScreenshotCleanupRuleDTO) { activeCleanupRuleId.value = rule.id; createdAfter.value = 0; createdBefore.value = cleanupRuleCutoffMs(rule); void searchNow() }
+function toggleCleanupRuleDot(ruleId: string) { selectedCleanupRuleId.value = selectedCleanupRuleId.value === ruleId ? '' : ruleId }
+function openScreenshotCleanupFromRail() { if (!selectedCleanupRule.value) return; screenshotCleanupOpen.value = true }
 async function persistCleanupRules(next: ScreenshotCleanupRuleDTO[]) {
   try {
     preferences.value = await assetryClient.savePreferences({ ...preferences.value, screenshotCleanupRules: next })
   } catch (e) { handleError(e, '保存清理档位失败') }
 }
 async function submitCleanupRule(rule: ScreenshotCleanupRuleDTO) {
-  const list = [...cleanupRules.value]
-  const idx = list.findIndex((r) => r.id === rule.id)
+  const list = [...cleanupRules.value]; const idx = list.findIndex((r) => r.id === rule.id)
   if (idx >= 0) list[idx] = rule
   else list.push(rule)
-  ruleDlgMode.value = ''; ruleDlgInitial.value = null
-  await persistCleanupRules(list)
+  ruleDlgMode.value = ''; ruleDlgInitial.value = null; await persistCleanupRules(list)
   if (activeCleanupRuleId.value === rule.id) selectCleanupRule(rule)
 }
 async function deleteCleanupRule(rule: ScreenshotCleanupRuleDTO) {
@@ -296,14 +226,8 @@ async function deleteCleanupRule(rule: ScreenshotCleanupRuleDTO) {
   await persistCleanupRules(next)
 }
 const activeTagList = computed(() => bootstrap.value.tags.filter(t => !bootstrap.value.catalog?.archived[t.tag]))
-function openTagDialog(mode: TagMode, tag = '') {
-  tagDlgInitial.value = tag
-  tagDlgMode.value = mode
-}
-function editSidebarTag(mode: 'aliases' | 'merge' | 'archive' | 'restore' | 'undo', tag: string) {
-  if (mode === 'aliases' || mode === 'merge') openTagDialog(mode, tag)
-  else void changeTag(mode, tag)
-}
+function openTagDialog(mode: TagMode, tag = '') { tagDlgInitial.value = tag; tagDlgMode.value = mode }
+function editSidebarTag(mode: 'aliases' | 'merge' | 'archive' | 'restore' | 'undo', tag: string) { if (mode === 'aliases' || mode === 'merge') openTagDialog(mode, tag); else void changeTag(mode, tag) }
 async function changeTag(mode: Exclude<TagMode, 'save'> | 'archive' | 'restore' | 'undo' | 'reject', tag: string, value = '') {
   const messages = { create: '已新建标签', rename: '已重命名', merge: '已合并标签', aliases: '已保存别名', archive: '已归档', restore: '已恢复', delete: '已删除标签', undo: '已撤回删除', reject: '不再推荐这项素材' }
   const result = await runAction(() => mode === 'create' ? assetryClient.createTag(value) : assetryClient.editTag(mode, tag, value), () => messages[mode], '更新标签失败', false)
@@ -311,9 +235,7 @@ async function changeTag(mode: Exclude<TagMode, 'save'> | 'archive' | 'restore' 
   if (['rename', 'merge', 'delete', 'archive'].includes(mode)) {
     const syncActive = (list: string[]) => list.includes(tag) ? [...new Set(list.map(t => t === tag ? value : t).filter(Boolean))] : list
     if (selectedTags.value.includes(tag)) relatedTag.value = ''
-    selectedTags.value = syncActive(selectedTags.value)
-    selectedTagsAny.value = syncActive(selectedTagsAny.value)
-    selectedTagsNot.value = syncActive(selectedTagsNot.value)
+    selectedTags.value = syncActive(selectedTags.value); selectedTagsAny.value = syncActive(selectedTagsAny.value); selectedTagsNot.value = syncActive(selectedTagsNot.value)
   }
   if (['rename', 'merge', 'delete'].includes(mode) && preferences.value.smartViews?.length) {
     const rewrite = (list?: string[]) => list?.length ? [...new Set(list.map(t => t === tag ? (mode === 'delete' ? '' : value) : t).filter(Boolean))] : list
@@ -323,9 +245,7 @@ async function changeTag(mode: Exclude<TagMode, 'save'> | 'archive' | 'restore' 
       tagsAny: rewrite(v.tagsAny),
       tagsNot: rewrite(v.tagsNot),
     }))
-    if (JSON.stringify(nextViews) !== JSON.stringify(preferences.value.smartViews)) {
-      await saveSearches(nextViews)
-    }
+    if (JSON.stringify(nextViews) !== JSON.stringify(preferences.value.smartViews)) { await saveSearches(nextViews) }
   }
   await refreshAll()
   return true
@@ -337,91 +257,55 @@ async function saveSearches(views: SmartView[]) {
   return true
 }
 async function saveSmartViewRule(payload: { id?: string; name: string; tags: string[]; tagsAny: string[]; tagsNot: string[] }) {
-  const cur = preferences.value.smartViews ?? []
-  const next: SmartView[] = payload.id
+  const cur = preferences.value.smartViews ?? []; const next: SmartView[] = payload.id
     ? cur.map(v => v.id === payload.id ? { ...v, name: payload.name, tags: payload.tags, tagsAny: payload.tagsAny, tagsNot: payload.tagsNot } : v)
     : [...cur, { id: String(Date.now()), name: payload.name, query: '', scope: 'all', scopePinned: false, tags: payload.tags, tagsAny: payload.tagsAny, tagsNot: payload.tagsNot, createdAt: new Date().toISOString() }]
   if (await saveSearches(next)) { tagDlgMode.value = ''; smartViewEdit.value = null }
 }
 async function submitTagDialog({ mode, oldName, name }: { mode: TagMode; oldName: string; name: string }) {
   if (mode === 'save') {
-    const { offset, limit, searchMode, ...conditions } = buildSearchReq()
-    const view = { ...conditions, id: String(Date.now()), name, createdAt: new Date().toISOString(), keywordOnly: !semanticEnabled.value }
+    const { offset, limit, searchMode, ...conditions } = buildSearchReq(); const view = { ...conditions, id: String(Date.now()), name, createdAt: new Date().toISOString(), keywordOnly: !semanticEnabled.value }
     if (await saveSearches([...(preferences.value.smartViews ?? []), view])) tagDlgMode.value = ''
   } else if (await changeTag(mode, oldName, name)) tagDlgMode.value = ''
 }
 function openSearch(view: SmartView) {
   if (view.scope === 'mount' && !bootstrap.value.mounts.some(m => m.uid === view.mountUid)) { showToast('这个搜索的文件夹已移除'); return }
-  query.value = view.query
-  const aliases = bootstrap.value.catalog?.aliases ?? {}
+  query.value = view.query; const aliases = bootstrap.value.catalog?.aliases ?? {}
   const resolveAlias = (list?: string[]) => [...new Set((list ?? []).map(tag => Object.keys(aliases).find(key =>
     aliases[key]?.some(a => a.toLowerCase() === tag.toLowerCase())) ?? tag))]
-  selectedTags.value = resolveAlias(view.tags)
-  selectedTagsAny.value = resolveAlias(view.tagsAny)
-  selectedTagsNot.value = resolveAlias(view.tagsNot)
-  selectedExts.value = [...(view.exts ?? [])]
-  selectedColors.value = [...(view.colors ?? [])]
-  semanticEnabled.value = !view.keywordOnly
-  kindGroup.value = view.kindGroup ?? ''
-  sortBy.value = view.sortBy || 'newest'
-  createdAfter.value = createdBefore.value = 0
+  selectedTags.value = resolveAlias(view.tags); selectedTagsAny.value = resolveAlias(view.tagsAny); selectedTagsNot.value = resolveAlias(view.tagsNot); selectedExts.value = [...(view.exts ?? [])]
+  selectedColors.value = [...(view.colors ?? [])]; semanticEnabled.value = !view.keywordOnly; kindGroup.value = view.kindGroup ?? ''; sortBy.value = view.sortBy || 'newest'; createdAfter.value = createdBefore.value = 0
   applyRoute({ scope: view.scope || (view.mountUid ? 'mount' : 'all'), mountUid: view.mountUid, subPath: view.relPath, pinned: !!view.scopePinned, saved: true, assetsOnly: view.assetsOnly })
 }
-function exploreTag(tag: string) {
-  relatedTag.value = tag
-  clearSelection()
-  void searchNow()
-}
+function exploreTag(tag: string) { relatedTag.value = tag; clearSelection(); void searchNow() }
 function openScreenshotsSection() {
-  relatedTag.value = ''
-  dedupActive.value = false; activeRail.value = 'screenshots'; settingsOpen.value = false; homeMode.value = false; activePluginPage.value = null
-  const shot = screenshotsMount.value
-  sidebarOpen.value = true
+  relatedTag.value = ''; dedupActive.value = false; activeRail.value = 'screenshots'; settingsOpen.value = false; homeMode.value = false; activePluginPage.value = null; const shot = screenshotsMount.value; sidebarOpen.value = true
   if (!shot) { showToast('尚未找到截屏目录，请先在设置中检查数据目录'); return }
-  screenshotRange.value = 'all'; createdAfter.value = 0; createdBefore.value = 0; activeCleanupRuleId.value = ''
-  stageDirection.value = 'forward'
-  applyRoute({ scope: 'mount', mountUid: shot.uid, pinned: true })
+  screenshotRange.value = 'all'; createdAfter.value = 0; createdBefore.value = 0; activeCleanupRuleId.value = ''; stageDirection.value = 'forward'; applyRoute({ scope: 'mount', mountUid: shot.uid, pinned: true })
 }
 const selectMountDirectional = (uid: string, path = '') => { stageDirection.value = 'forward'; selectMount(uid, path) }
 function syncSelection() {
   // 树的选择由完整节点列表核对，不能按当前资料搜索页清掉。
   if (treeActive.value) return
-  const map = groupById.value, cur = selectedIds.value
-  const hadInspectorDetail = inspectorEnabled.value && activeDetail.value !== null && cur.size === 1
-  let changed = false
-  const next = new Set<string>()
-  for (const id of cur) {
-    if (map.has(id)) next.add(id)
-    else changed = true
-  }
+  const map = groupById.value, cur = selectedIds.value; const hadInspectorDetail = inspectorEnabled.value && activeDetail.value !== null && cur.size === 1; let changed = false; const next = new Set<string>()
+  for (const id of cur) { if (map.has(id)) next.add(id); else changed = true }
   if (changed) selectedIds.value = next
   const eff = changed ? next : cur
   if (primarySelectedId.value && !eff.has(primarySelectedId.value)) primarySelectedId.value = null
   if (!primarySelectedId.value && eff.size) primarySelectedId.value = eff.values().next().value ?? null
-  if (primarySelectedId.value) {
-    const idx = groupIndexById.value.get(primarySelectedId.value)
-    if (idx !== undefined) lastPrimaryIndex.value = idx
-  }
+  if (primarySelectedId.value) { const idx = groupIndexById.value.get(primarySelectedId.value); if (idx !== undefined) lastPrimaryIndex.value = idx }
   if (!eff.size && (viewMode.value === 'docs' || hadInspectorDetail) && groups.value.length) {
-    const nextIdx = Math.min(Math.max(0, lastPrimaryIndex.value), groups.value.length - 1)
-    const nextId = groups.value[nextIdx].cover.id
-    primarySelectedId.value = nextId
-    selectedIds.value = new Set([nextId])
-    lastAnchorId.value = nextId
-    lastPrimaryIndex.value = nextIdx
-    loadDetail(nextId, true)
+    const nextIdx = Math.min(Math.max(0, lastPrimaryIndex.value), groups.value.length - 1); const nextId = groups.value[nextIdx].cover.id; primarySelectedId.value = nextId
+    selectedIds.value = new Set([nextId]); lastAnchorId.value = nextId; lastPrimaryIndex.value = nextIdx; loadDetail(nextId, true)
   } else if (!eff.size || eff.size > 1) {
     detailLoader.cancel(); activeDetail.value = null
-  } else if (primarySelectedId.value && needsDetail() && activeDetail.value?.id !== primarySelectedId.value) {
-    loadDetail(primarySelectedId.value)
-  }
+  } else if (primarySelectedId.value && needsDetail() && activeDetail.value?.id !== primarySelectedId.value) { loadDetail(primarySelectedId.value) }
 }
 async function refreshCaptureConflict() { if (!connected.value) return; try { const s = await assetryClient.getCaptureStatus(); captureConflict.value = s.conflictKind ? s : null } catch { captureConflict.value = null } }
 async function refreshBootstrap() {
   connected.value = isDesktopConnected()
   try {
-    bootstrap.value = await assetryClient.getBootstrap()
-    const loadedUids = Object.keys(treeByMount).filter(uid => treeByMount[uid] && !treeLoading[uid] && bootstrap.value.mounts.some(m => m.uid === uid))
+    bootstrap.value = await assetryClient.getBootstrap(); const loadedUids = Object.keys(treeByMount).filter(uid => treeByMount[uid] && !treeLoading[uid] && bootstrap.value.mounts.some(m => m.uid === uid))
     for (const uid of loadedUids) void expandMount(uid)
   } catch (e) { handleError(e, '加载工作区状态失败') }
 }
@@ -433,32 +317,24 @@ const detailLoader = createDetailLoader<ItemDetailDTO>({
   onLoadingChange: (v) => { loadingDetail.value = v },
 })
 const needsDetail = () => viewMode.value === 'docs' || (inspectorEnabled.value && !pluginStageActive.value)
-function loadDetail(id: string, immediate = false) {
-  if (!id || !isDesktopConnected()) return
-  detailLoader.load(id, immediate)
-}
+function loadDetail(id: string, immediate = false) { if (!id || !isDesktopConnected()) return; detailLoader.load(id, immediate) }
 async function refreshAll(silent = true) { treeRefreshKey.value++; invalidateSearch(); await Promise.all([refreshBootstrap(), searchNow(silent, 'refresh'), refreshDedupBadge()]); if (selectedIds.value.size === 1 && primarySelectedId.value && needsDetail()) loadDetail(primarySelectedId.value, true) }
 const refreshBridge = async () => { if (connected.value) try { bridge.value = await assetryClient.getBridgeStatus() } catch {} }
 // 角标汇总已知精确重复组与默认阈值视觉相似图组数；0 时侧栏置灰不可点。
 const refreshDedupBadge = async () => { if (!isDesktopConnected()) { duplicateGroups.value = 0; return }; try { duplicateGroups.value = (await assetryClient.duplicatesBadge()).groups } catch { duplicateGroups.value = 0 } }
 const openDedup = () => {
   if (!duplicateGroups.value && !dedupActive.value) return
-  homeMode.value = false; settingsOpen.value = false; activePluginPage.value = null
-  activeRail.value = 'library'; sidebarOpen.value = true; clearSelection()
+  homeMode.value = false; settingsOpen.value = false; activePluginPage.value = null; activeRail.value = 'library'; sidebarOpen.value = true; clearSelection()
   dedupActive.value = true; dedupRefreshKey.value++
   void refreshDedupBadge()
 }
 const refreshPlugins = async () => { if (connected.value) try { plugins.value = await assetryClient.listPlugins() } catch (e) { handleError(e,'读取扩展列表失败') } }
 const refreshCorrupt = async () => { if (connected.value) try { corrupt.value = await assetryClient.getCorruptState() } catch (e) { handleError(e, '读取恢复状态失败') } }
-watch(sidebarPluginEntries, pages => {
-  if (activePluginPage.value && !pages.some(p => p.key === activePluginKey.value)) navBack()
-})
+watch(sidebarPluginEntries, pages => { if (activePluginPage.value && !pages.some(p => p.key === activePluginKey.value)) navBack() })
 const openPluginPage = (e: OpenPluginPageEvent) => {
   const entry = sidebarPluginEntries.value.find((i) => i.pluginId === e.pluginId && i.pageId === e.pageId)
   if (!entry) return
-  activePluginPage.value = { pluginId: e.pluginId, pageId: e.pageId, page: entry.page }
-  stageDirection.value = 'forward'
-  selectRailSection('extensions')
+  activePluginPage.value = { pluginId: e.pluginId, pageId: e.pageId, page: entry.page }; stageDirection.value = 'forward'; selectRailSection('extensions')
 }
 async function syncMountViewBinding() {
   const seq = ++mountViewSeq, uid = activeScope.value === 'mount' ? activeMountUid.value : ''
@@ -467,8 +343,7 @@ async function syncMountViewBinding() {
   mountViewKey.value = ''; try { const b = await assetryClient.getMountPluginView(uid); if (seq === mountViewSeq && activeMountUid.value === uid) { mountViewBindings[uid] = b; mountViewKey.value = b } } catch {}
 }
 async function setMountView(viewKey: string) {
-  mountViewKey.value = viewKey; activePluginPage.value = null
-  const uid = activeScope.value === 'mount' ? activeMountUid.value : ''; if (!uid) return
+  mountViewKey.value = viewKey; activePluginPage.value = null; const uid = activeScope.value === 'mount' ? activeMountUid.value : ''; if (!uid) return
   mountViewBindings[uid] = viewKey; try { await assetryClient.setMountPluginView({ mountUid: uid, viewKey }) } catch (e) { handleError(e, '切换文件夹插件视图失败') }
 }
 function applyRoute(next: { scope: ScopeType; mountUid?: string; subPath?: string; platform?: string; pinned: boolean; home?: boolean; saved?: boolean; assetsOnly?: boolean }) {
@@ -476,8 +351,7 @@ function applyRoute(next: { scope: ScopeType; mountUid?: string; subPath?: strin
   if (!next.saved) { selectedTags.value = []; selectedTagsAny.value = []; selectedTagsNot.value = [] }
   dedupActive.value = false; homeMode.value = Boolean(next.home); settingsOpen.value = false; activePluginPage.value = null
   activeScope.value = next.scope; activeMountUid.value = next.mountUid ?? ''; activeSubPath.value = next.subPath ?? ''; activePlatform.value = next.platform ?? ''
-  scopePinned.value = next.pinned; assetsOnly.value = !!next.assetsOnly
-  recordNavHistory(); void syncMountViewBinding(); void searchNow()
+  scopePinned.value = next.pinned; assetsOnly.value = !!next.assetsOnly; recordNavHistory(); void syncMountViewBinding(); void searchNow()
 }
 function selectRailSection(section: RailSection) {
   if (section === 'screenshots') { openScreenshotsSection(); return }
@@ -491,24 +365,19 @@ function selectRailSection(section: RailSection) {
 }
 const goHomeFromRail = () => { activeRail.value = 'library'; sidebarOpen.value = false; clearSelection(); stageDirection.value = 'back'; applyRoute({ scope: 'assets', pinned: false, home: true }) }
 const selectPlatformFromSidebar = (platform: string) => { stageDirection.value = 'forward'; applyRoute({ scope: 'collections', platform, pinned: true }) }
-const selectScope = (s: ScopeType) => applyRoute({ scope: s, pinned: !['all', 'assets'].includes(s) })
-const selectMount = (uid: string, subPath = '') => applyRoute({ scope: 'mount', mountUid: uid, subPath, pinned: true })
+const selectScope = (s: ScopeType) => applyRoute({ scope: s, pinned: !['all', 'assets'].includes(s) }); const selectMount = (uid: string, subPath = '') => applyRoute({ scope: 'mount', mountUid: uid, subPath, pinned: true })
 // 离开截屏区就清掉时间下界，避免「今天/本周」过滤意外作用于其他视图。
 watch(screenshotStage, (inScreenshots) => { if (!inScreenshots) { createdAfter.value = 0; createdBefore.value = 0; screenshotRange.value = 'all'; activeCleanupRuleId.value = '' } })
-watch(query, () => { relatedTag.value = ''; scheduleSearch() })
-watch([kindGroup, activePlatform, sortBy, selectedColors], () => { invalidateSearch(); void searchNow() })
+watch(query, () => { relatedTag.value = ''; scheduleSearch() }); watch([kindGroup, activePlatform, sortBy, selectedColors], () => { invalidateSearch(); void searchNow() })
 watch([sidebarOpen, inspectorEnabled, showInspector], ([nl, , nr], [pl, , pr]) => { if (nl !== pl || nr !== pr) freezeLayoutForTransition() })
-watch(gridView, (n) => { if (connected.value) persistViewPreferences({ gridView: n }) })
-watch(gridDensity, (n) => { if (connected.value) persistViewPreferences({ gridDensity: n }) })
-watch(gridSize, (n) => { if (connected.value) persistViewPreferences({ gridSize: n }) })
+watch([gridView, gridDensity, gridSize], ([v, d, s], [pv, pd]) => { if (!connected.value) return; persistViewPreferences(v !== pv ? { gridView: v } : d !== pd ? { gridDensity: d } : { gridSize: s }) })
 async function expandMount(uid: string) {
   if (treeLoading[uid]) return
   treeLoading[uid] = true
   try { treeByMount[uid] = normalizeTreeNodes(await assetryClient.listTreeNodes(uid)) } catch (e) { handleError(e, '读取子目录失败') } finally { treeLoading[uid] = false }
 }
 function applySelection(next: Set<string>, primary: string, updateAnchor = true) {
-  selectedIds.value = next; primarySelectedId.value = primary; if (updateAnchor) lastAnchorId.value = primary
-  const idx = groupIndexById.value.get(primary)
+  selectedIds.value = next; primarySelectedId.value = primary; if (updateAnchor) lastAnchorId.value = primary; const idx = groupIndexById.value.get(primary)
   if (idx !== undefined) lastPrimaryIndex.value = idx
   if (next.size === 1 && needsDetail()) loadDetail(next.values().next().value!)
   else { detailLoader.cancel(); activeDetail.value = null }
@@ -523,22 +392,16 @@ function selectItem(id: string, e: MouseEvent | KeyboardEvent) {
       return applySelection(next, id, false)
     }
   }
-  if (toggle) {
-    const next = new Set(selectedIds.value); if (next.has(id)) next.delete(id); else next.add(id)
-    return applySelection(next, id)
-  }
+  if (toggle) { const next = new Set(selectedIds.value); if (next.has(id)) next.delete(id); else next.add(id); return applySelection(next, id) }
   if (!pluginStageActive.value && viewMode.value !== 'docs') inspectorEnabled.value = true
   applySelection(new Set([id]), id)
 }
-const navigateItem = (id: string) => { if (!id) return; if (!groupById.value.has(id)) { void jumpToItem(id); return } applySelection(new Set([id]), id) }
+const navigateItem = (id: string) => { if (!id) return; if (!groupById.value.has(id)) { void jumpToItem(id); return }; applySelection(new Set([id]), id) }
 const clearSelection = () => { detailLoader.cancel(); selectedIds.value = new Set(); primarySelectedId.value = null; lastAnchorId.value = null; activeDetail.value = null }
 const openItem = async (p: { itemId: string; action: OpenAction }) => {
   if (p.action === 'quicklook' && !treeActive.value) {
     const item = activeDetail.value?.members.find(m => m.id === p.itemId) ?? groupById.value.get(p.itemId)?.cover
-    if (item && !item.missing && (!item.mediaUrl || previewFamily(item.ext) === 'model' || extension(item.ext) === 'pptx')) {
-      quickView.value = item
-      return
-    }
+    if (item && !item.missing && (!item.mediaUrl || previewFamily(item.ext) === 'model' || extension(item.ext) === 'pptx')) { quickView.value = item; return }
   }
   try { await assetryClient.openItem({ ...p, displayed: treeActive.value }) } catch (e) { handleError(e, '打开条目失败') }
 }
@@ -552,21 +415,11 @@ const removeTag = (p: { itemId: string; tag: string }) => runAction(() => assetr
 const setTier = async (ids: string[], tier: 'asset' | 'source') => {
   if (!ids.length) return
   try {
-    await localWrite(async () => {
-      for (const id of ids) {
-        if (tier === 'asset') await assetryClient.curateAsset({ itemId: id, branchId: '' })
-        else await assetryClient.retireTreeAsset(id)
-      }
-    })
-    showToast(tier === 'asset' ? `已精选 ${ids.length} 项上树` : `已取消精选 ${ids.length} 项（原文件与历史保留）`)
-    await refreshAll()
+    await localWrite(async () => { for (const id of ids) { if (tier === 'asset') await assetryClient.curateAsset({ itemId: id, branchId: '' }); else await assetryClient.retireTreeAsset(id) } })
+    showToast(tier === 'asset' ? `已精选 ${ids.length} 项上树` : `已取消精选 ${ids.length} 项（原文件与历史保留）`); await refreshAll()
   } catch (e) { handleError(e, '切换精选状态失败') }
 }
-const selectTreeAsset = (itemId: string) => {
-  selectedIds.value = new Set([itemId]); primarySelectedId.value = itemId; lastAnchorId.value = itemId
-  inspectorEnabled.value = true
-  loadDetail(itemId, true)
-}
+const selectTreeAsset = (itemId: string) => { selectedIds.value = new Set([itemId]); primarySelectedId.value = itemId; lastAnchorId.value = itemId; inspectorEnabled.value = true; loadDetail(itemId, true) }
 const moveToMount = (ids: string[], targetMountUid: string) => runAction(() => assetryClient.moveToMount({ itemIds: ids, targetMountUid }), (r) => r.message || `已移动 ${r.updated} 项`, '移动失败')
 const saveToAsset = (p: { itemId: string; targetMountUid: string }) => bootstrap.value.isReadOnly ? undefined : runAction(() => assetryClient.saveCollectionToAsset(p), (r) => r.message || `已转存 ${r.affected} 项`, '转存失败')
 async function deleteItems(ids: string[], confirmed = false) {
@@ -574,8 +427,7 @@ async function deleteItems(ids: string[], confirmed = false) {
   try {
     const r = await localWrite(() => assetryClient.deleteItems({ itemIds: ids, confirmed })); bootstrap.value.canUndoDelete = r.canUndo
     if (r.outcome === 'needs_confirm') { deleteConfirm.value = { itemIds: ids, pendingTitle: r.pendingTitle, pendingCount: r.pendingCount, message: r.message }; return }
-    deleteConfirm.value = null; if (r.outcome === 'failed') { showToast(r.message || '删除未执行'); return }
-    showToast(r.message || '已移入废纸篓', { showUndo: r.canUndo, durationMs: 4800 }); await refreshAll()
+    deleteConfirm.value = null; if (r.outcome === 'failed') { showToast(r.message || '删除未执行'); return }; showToast(r.message || '已移入废纸篓', { showUndo: r.canUndo, durationMs: 4800 }); await refreshAll()
   } catch (e) { deleteConfirm.value = null; handleError(e, '移入废纸篓失败') }
 }
 const applyToastAction = (entry: { id: number; action?: string }) => { if (entry.action === 'open-dedup') openDedup(); dismissToast(entry.id) }
@@ -600,31 +452,19 @@ const createWorkspace = async (p: { name: string; parentDir?: string; capability
 const updateCapability = (uid: string, cap: MountCapability) => runAction(() => assetryClient.updateMountCapability(uid, cap), (m) => `「${m.name}」已设为${cap === 'read_only' ? '只读' : '可写'}`, '修改权限失败')
 const rescanMount = async (uid: string) => { try { await assetryClient.rescanMount(uid); showToast('已触发目录重扫'); delete treeByMount[uid] } catch (e) { handleError(e, '重扫失败') } }
 const removeMount = (uid: string) => runAction(() => assetryClient.removeMount(uid), () => { if (activeMountUid.value === uid) selectScope('all'); return '已移除挂载，磁盘文件未改动' }, '移除挂载失败')
-const submitRenameMount = async (p: { mountUid: string; name: string }) => {
-  const m = await runAction(() => assetryClient.renameMount(p), (x) => `已重命名为「${x.name}」`, '重命名文件夹失败')
-  if (m) renameMountTarget.value = null
-}
+const submitRenameMount = async (p: { mountUid: string; name: string }) => { const m = await runAction(() => assetryClient.renameMount(p), (x) => `已重命名为「${x.name}」`, '重命名文件夹失败'); if (m) renameMountTarget.value = null }
 const submitMountProps = async (p: { mountUid: string; name?: string; capability: MountCapability; template: MountViewMode }) => {
   const m = await runAction(() => assetryClient.updateMountProps(p), (x) => `已更新「${x.name}」属性`, '更新文件夹属性失败')
   if (m) propsMountTarget.value = null
 }
 const confirmDissolveMount = async (p: { mountUid: string; removeItems: boolean }) => {
   const r = await runAction(() => assetryClient.dissolveMount(p), (x) => x.message, '解散分组失败')
-  if (r) {
-    dissolveMountTarget.value = null
-    if (activeMountUid.value === p.mountUid) selectScope('all')
-  }
+  if (r) { dissolveMountTarget.value = null; if (activeMountUid.value === p.mountUid) selectScope('all') }
 }
-const onInternalDropToMount = (ev: Event) => {
-  const detail = (ev as CustomEvent<InternalDropMountDetail>).detail
-  if (!detail?.itemIds?.length || !detail.targetMountUid) return
-  void moveToMount(detail.itemIds, detail.targetMountUid)
-}
+const onInternalDropToMount = (ev: Event) => { const detail = (ev as CustomEvent<InternalDropMountDetail>).detail; if (!detail?.itemIds?.length || !detail.targetMountUid) return; void moveToMount(detail.itemIds, detail.targetMountUid) }
 // 截屏拖到独立栏「资产库」图标：只接受完全属于截屏挂载的条目，桌面/其他来源一律不误触发。
 function onInternalDropToLibrary(ev: Event) {
-  const detail = (ev as CustomEvent<InternalDropLibraryDetail>).detail
-  const ids = (detail?.itemIds ?? []).filter(Boolean)
-  const shotUid = screenshotsMount.value?.uid ?? ''
+  const detail = (ev as CustomEvent<InternalDropLibraryDetail>).detail; const ids = (detail?.itemIds ?? []).filter(Boolean); const shotUid = screenshotsMount.value?.uid ?? ''
   if (!ids.length || !shotUid || !ids.every((id) => groupById.value.get(id)?.cover.mountUid === shotUid)) return
   void moveScreenshotsToLibrary(ids)
 }
@@ -632,9 +472,7 @@ const moveScreenshotsToLibrary = (ids: string[]) => runAction(() => assetryClien
 async function relocateMount(uid: string) { try { const path = await assetryClient.pickDirectory('重新指定文件夹位置'); if (path) await runAction(() => assetryClient.relocateMount({ mountUid: uid, newPath: path }), (m) => `已重新连接「${m.name}」`, '重定位失败') } catch (e) { handleError(e, '重定位失败') } }
 function onPlatformsSaved(next: CollectionPlatformDTO[]) {
   preferences.value = { ...preferences.value, collectionPlatforms: next }
-  if (activeScope.value === 'collections' && activePlatform.value && !next.some((p) => p.enabled && p.id === activePlatform.value)) {
-    activePlatform.value = ''
-  }
+  if (activeScope.value === 'collections' && activePlatform.value && !next.some((p) => p.enabled && p.id === activePlatform.value)) { activePlatform.value = '' }
   void refreshAll(false)
 }
 const openContextMenu = (p: { itemId: string; x: number; y: number }) => {
@@ -647,10 +485,7 @@ const resolvePairing = async (ok: boolean) => { try { await assetryClient.resolv
 const recover = async (m: 'backup' | 'readonly') => { try { await (m === 'backup' ? assetryClient.recoverFromBackup() : assetryClient.openCorruptReadOnly()); showToast(m === 'backup' ? '已从最近备份恢复' : '已以只读保护模式打开'); await Promise.all([refreshAll(), refreshCorrupt()]) } catch (e) { handleError(e, '恢复失败'); await refreshCorrupt() } }
 const exportCollections = async () => { try { const r = await assetryClient.exportCollectionsMarkdown(); if (!r.canceled) showToast(`已导出 ${r.groupCount} 组收藏到 ${r.outputPath}`) } catch (e) { handleError(e, '导出失败') } }
 const hasOpenModal = () => addMountOpen.value || createNoteOpen.value || platformManagerOpen.value || Boolean(deleteConfirm.value) || Boolean(renameMountTarget.value) || Boolean(propsMountTarget.value) || Boolean(dissolveMountTarget.value) || Boolean(document.querySelector('dialog[open]'))
-function onMouseHistoryButton(e: MouseEvent) {
-  if (e.button === 3) { e.preventDefault(); navBack() }
-  else if (e.button === 4) { e.preventDefault(); navForward() }
-}
+function onMouseHistoryButton(e: MouseEvent) { if (e.button === 3) { e.preventDefault(); navBack() } else if (e.button === 4) { e.preventDefault(); navForward() } }
 function globalKeydown(e: KeyboardEvent) {
   if (e.defaultPrevented) return
   const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase()
@@ -680,10 +515,7 @@ onMounted(async () => {
   window.addEventListener('keydown', globalKeydown); window.addEventListener('mouseup', onMouseHistoryButton); window.addEventListener('focusin', syncEditingFocus); window.addEventListener('focusout', syncEditingFocus); window.addEventListener(INTERNAL_DROP_MOUNT_EVENT, onInternalDropToMount); window.addEventListener(INTERNAL_DROP_LIBRARY_EVENT, onInternalDropToLibrary); syncEditingFocus(); subscribeDesktopEvents()
   await Promise.all([refreshAll(false), refreshBridge(), refreshCorrupt(), refreshPlugins()])
   if (bootstrap.value.bannerToast) showToast(bootstrap.value.bannerToast, { durationMs: 5200 })
-  if (connected.value) {
-    try { preferencesSaved(await assetryClient.getPreferences()) } catch (e) { handleError(e, '读取外观偏好失败') }
-    void refreshCaptureConflict(); bridgeTimer = window.setInterval(() => void refreshBridge(), 3000)
-  }
+  if (connected.value) { try { preferencesSaved(await assetryClient.getPreferences()) } catch (e) { handleError(e, '读取外观偏好失败') }; void refreshCaptureConflict(); bridgeTimer = window.setInterval(() => void refreshBridge(), 3000) }
 })
 onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSearchTimers(); disposeLayoutTimers(); window.removeEventListener('keydown', globalKeydown); window.removeEventListener('mouseup', onMouseHistoryButton); window.removeEventListener('focusin', syncEditingFocus); window.removeEventListener('focusout', syncEditingFocus); window.removeEventListener(INTERNAL_DROP_MOUNT_EVENT, onInternalDropToMount); window.removeEventListener(INTERNAL_DROP_LIBRARY_EVENT, onInternalDropToLibrary); window.removeEventListener('hashchange', onHashChange); systemTheme?.removeEventListener('change', onSystemThemeChange); window.clearInterval(bridgeTimer); window.clearTimeout(viewPrefTimer) })
 </script>
@@ -702,8 +534,7 @@ onBeforeUnmount(() => { detailLoader.cancel(); disposeDesktopEvents(); disposeSe
       </template>
     </dialog>
     <dialog ref="fileDialog" class="assetry-dialog file-editor" aria-label="编辑 Markdown" @cancel.prevent @keydown.stop>
-      <textarea v-model="draft" autofocus aria-label="编辑正文" :readonly="savingFile" @keydown.meta.enter.prevent="saveFile" />
-      <output v-if="saveError">{{ saveError }}</output>
+      <textarea v-model="draft" autofocus aria-label="编辑正文" :readonly="savingFile" @keydown.meta.enter.prevent="saveFile" /><output v-if="saveError">{{ saveError }}</output>
       <footer><button class="btn" :disabled="savingFile" @click="editingFile=undefined">{{ editingFile?.content===draft ? '取消' : '放弃修改' }}</button><button class="btn btn-primary" :disabled="savingFile" @click="saveFile">保存</button></footer>
     </dialog>
     <PrimaryRail class="shell-rail" :active-section="activeRail" :home-active="homeMode && !isCrossLibrarySearch" :settings-open="settingsOpen" :pages="sidebarPluginEntries" :active-plugin-key="activePluginKey" @open-plugin-page="openPluginPage" :loading="loading" :has-notice-dot="!connected || Boolean(bridge.pendingPair) || Boolean(captureConflict && !captureConflictDismissed)" @select-section="selectRailSection" @go-home="goHomeFromRail" @refresh="refreshAll(false)" @open-settings="openSettings()" />

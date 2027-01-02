@@ -220,7 +220,8 @@ type ingestIO struct {
 }
 
 func (r ingestIO) context() context.Context { return ctxOrBG(r.ctx) }
-func (r ingestIO) copyAndHash(in io.Reader, out io.Writer) (string, error) {
+func (r ingestIO) copyAndHash(in io.Reader, out io.Writer) (_ string, err error) {
+	defer catchErr(&err)
 	h := sha256.New()
 	dst := io.Writer(h)
 	if out != nil {
@@ -230,9 +231,7 @@ func (r ingestIO) copyAndHash(in io.Reader, out io.Writer) (string, error) {
 	for {
 		n, readErr := in.Read(buf)
 		if n > 0 {
-			if err := r.hooks.beforeChunk(r.context()); err != nil {
-				return "", err
-			}
+			check(r.hooks.beforeChunk(r.context()))
 			if _, wErr := dst.Write(buf[:n]); wErr != nil {
 				return "", fmt.Errorf("写入临时文件失败: %w", wErr)
 			}
@@ -240,9 +239,7 @@ func (r ingestIO) copyAndHash(in io.Reader, out io.Writer) (string, error) {
 		if errors.Is(readErr, io.EOF) {
 			return hex.EncodeToString(h.Sum(nil)), nil
 		}
-		if readErr != nil {
-			return "", fmt.Errorf("读取文件失败: %w", readErr)
-		}
+		checkf(readErr, "读取文件失败")
 	}
 }
 func (r ingestIO) hashFile(path string) (string, error) {
@@ -564,7 +561,8 @@ func (r *ingestRunner) workWith(prepareFn func(context.Context) (*PreparedIngest
 	}
 	r.ch <- ingestResult{prepared: prepared}
 }
-func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
+func (r *ingestRunner) prepareFile() (_ *PreparedIngest, err error) {
+	defer catchErr(&err)
 	job, ticket := r.job, r.job.Ticket
 	loc, diskIO := ticket.Loc, ingestIO{ctx: r.ctx, hooks: ticket.Hooks}
 	absPath, err := filepath.Abs(job.SourcePath)
@@ -583,9 +581,7 @@ func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
 		targetLoc = libfs.NewLibraryLocation(ticket.MountRoot)
 	}
 	within, err := libfs.RealPathWithin(targetLoc.RootPath, absPath)
-	if err != nil {
-		return nil, fmt.Errorf("校验文件真实位置失败: %w", err)
-	}
+	checkf(err, "校验文件真实位置失败")
 	buildRec := func(path, storage, relPath, sum, body string) ItemRecord {
 		item := BuildFileItemForKind(path, ext, kind, title, info.Size(), ticket.Now)
 		ticket.applyMountMeta(&item, model.ItemSpaceMount)
@@ -595,16 +591,12 @@ func (r *ingestRunner) prepareFile() (*PreparedIngest, error) {
 	}
 	if within {
 		sum, err := diskIO.hashFile(absPath)
-		if err != nil {
-			return nil, fmt.Errorf("计算原地索引文件 sha256 失败: %w", err)
-		}
+		checkf(err, "计算原地索引文件 sha256 失败")
 		return &PreparedIngest{Ticket: ticket, Job: job, Record: buildRec(absPath, "in_place", libfs.RelPathFromRoot(targetLoc, absPath), sum, ExtractBodyForKind(kind, absPath, info))}, nil
 	}
 	stagedPath := filepath.Join(loc.TmpDirPath(), fmt.Sprintf("ingest-%d-%d.tmp", ticket.Now.UnixNano(), ingestTempSeq.Add(1)))
 	sum, strategy, err := diskIO.stageManagedFile(absPath, stagedPath)
-	if err != nil {
-		return nil, fmt.Errorf("复制文件入库失败: %w", err)
-	}
+	checkf(err, "复制文件入库失败")
 	body := ExtractBodyForKind(kind, absPath, info)
 	_, relPath, targetPath, err := placeIngestStaged(ticket, diskIO, stagedPath, base)
 	if err != nil {

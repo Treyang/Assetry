@@ -394,8 +394,6 @@ func collectionPostSourceURL(st *core.LibraryStore, item model.AssetItem) string
 	}
 	return ""
 }
-
-// StartItemDrag 启动原生文件拖出，普通入口传原件，树入口交付经验证的展示版副本。
 func (s *Service) StartItemDrag(ctx context.Context, req StartItemDragRequest) (StartItemDragResponse, error) {
 	if !req.Displayed && s.sys.StartItemDrag == nil {
 		return StartItemDragResponse{}, nil

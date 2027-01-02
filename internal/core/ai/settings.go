@@ -638,14 +638,10 @@ func SaveAISettings(path string, settings AISettings) (err error) {
 		if state.kind == aiConfigFileCorrupt {
 			name, label = fmt.Sprintf("ai-config.corrupt-%s.json", time.Now().Format("20060102-150405.000000000")), "损坏的"
 		}
-		if err := appconfig.BackupConfigFile(path, filepath.Join(filepath.Dir(path), name), false); err != nil {
-			return fmt.Errorf("备份%s AI 配置失败，已中止保存: %w", label, err)
-		}
+		checkf(appconfig.BackupConfigFile(path, filepath.Join(filepath.Dir(path), name), false), "备份%s AI 配置失败，已中止保存", label)
 	}
 	data, err := json.MarshalIndent(normalized, "", "  ")
-	if err != nil {
-		return fmt.Errorf("序列化 AI 设置失败: %w", err)
-	}
+	checkf(err, "序列化 AI 设置失败")
 	return appconfig.WriteConfigFileAtomic(path, data)
 }
 func validateAISettings(s AISettings) error {
@@ -690,9 +686,7 @@ func UpdateProviderModelCache(configPath, providerID, baseURL string, models []s
 	settings := must(LoadAISettings(configPath))
 	if i := slices.IndexFunc(settings.Providers, func(p AIProvider) bool { return p.ID == providerID }); i >= 0 {
 		settings.Providers[i].Models = AIModelCache{FetchedAt: fetchedAt, IDs: slices.Clone(models), BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/")}
-		if err := SaveAISettings(configPath, settings); err != nil {
-			return fmt.Errorf("模型列表已拉取，但缓存保存失败: %w", err)
-		}
+		checkf(SaveAISettings(configPath, settings), "模型列表已拉取，但缓存保存失败")
 	}
 	return nil
 }
@@ -833,4 +827,10 @@ func ValidateDeterministicFilter(expr string) error {
 		}
 	}
 	return nil
+}
+
+func checkf(err error, format string, args ...any) {
+	if err != nil {
+		panic(tryErr{fmt.Errorf(format+": %w", append(args, err)...)})
+	}
 }

@@ -50,8 +50,7 @@ func (s *LibraryStore) hasAssetTreeTables(ctx context.Context) bool {
 	return err == nil && len(rows.Values) > 0 && rowInt(rows.Values[0], 0) == 3
 }
 func scanAssetVersionRow(row []any, uidOverride string) model.AssetVersion {
-	o := pick(uidOverride != "", -1, 0)
-	uid := pick(uidOverride != "", uidOverride, rowStr(row, 0))
+	o, uid := pick(uidOverride != "", -1, 0), pick(uidOverride != "", uidOverride, rowStr(row, 0))
 	return model.AssetVersion{ItemUID: uid, VersionNum: int(rowInt(row, 1+o)), SnapshotSHA: rowStr(row, 2+o), ContentKind: rowStr(row, 3+o), ByteSize: rowInt(row, 4+o), Note: rowStr(row, 5+o), MimeType: rowStr(row, 6+o), Ext: rowStr(row, 7+o), CreatedAt: time.UnixMilli(rowInt(row, 8+o))}
 }
 func (s *LibraryStore) touchTree(itemID string) {
@@ -96,9 +95,7 @@ func (s *LibraryStore) GetAssetTree() (out model.AssetTreeState, err error) {
 		if !ok || s.IsScreenshotItem(item) || s.IsCollectionBoundItem(item) || item.AssetTier != model.AssetTierAsset || len(versions) == 0 {
 			continue
 		}
-		latest := versions[len(versions)-1].VersionNum
-		pinned := p.PinnedVersion
-		sourceLabel := ""
+		latest, pinned, sourceLabel := versions[len(versions)-1].VersionNum, p.PinnedVersion, ""
 		if m, hasM := s.MountForItem(item); hasM {
 			sourceLabel = m.DisplayName
 		}
@@ -159,11 +156,7 @@ func (s *LibraryStore) DeleteTreeBranch(id string) (err error) {
 	rows, qErr := s.db.Query(ctx, `SELECT parent_id FROM tree_branches WHERE id = ? LIMIT 1`, cleanID)
 	guardf(qErr != nil || len(rows.Values) == 0, "找不到目标分支")
 	parentID, nowMs := rowStr(rows.Values[0], 0), s.nowFn().UnixMilli()
-	mustWrap(s.db.Transaction(ctx, []sqlite.Statement{
-		stmt(`UPDATE tree_branches SET parent_id = ?, updated_at = ? WHERE parent_id = ?`, parentID, nowMs, cleanID),
-		stmt(`UPDATE tree_placements SET branch_id = ?, updated_at = ? WHERE branch_id = ?`, parentID, nowMs, cleanID),
-		stmt(`DELETE FROM tree_branches WHERE id = ?`, cleanID),
-	}))("删除分支失败")
+	mustWrap(s.db.Transaction(ctx, []sqlite.Statement{stmt(`UPDATE tree_branches SET parent_id = ?, updated_at = ? WHERE parent_id = ?`, parentID, nowMs, cleanID), stmt(`UPDATE tree_placements SET branch_id = ?, updated_at = ? WHERE branch_id = ?`, parentID, nowMs, cleanID), stmt(`DELETE FROM tree_branches WHERE id = ?`, cleanID)}))("删除分支失败")
 	s.touchTree("")
 	return nil
 }
@@ -177,8 +170,7 @@ func (s *LibraryStore) MoveTreeNode(id, targetParentID, beforeID string) (err er
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	bRows := mustWrap(s.db.Query(ctx, `SELECT id, parent_id, sort_order FROM tree_branches ORDER BY sort_order ASC, id ASC`))("读取分支结构失败")
-	branchParent := map[string]string{}
+	bRows, branchParent := mustWrap(s.db.Query(ctx, `SELECT id, parent_id, sort_order FROM tree_branches ORDER BY sort_order ASC, id ASC`))("读取分支结构失败"), map[string]string{}
 	for _, r := range bRows.Values {
 		branchParent[rowStr(r, 0)] = rowStr(r, 1)
 	}
@@ -192,8 +184,7 @@ func (s *LibraryStore) MoveTreeNode(id, targetParentID, beforeID string) (err er
 			guardf(p == cleanID, "不能将分支移动到自身或其子分支下")
 		}
 	}
-	pRows := mustWrap(s.db.Query(ctx, `SELECT item_uid, branch_id, sort_order FROM tree_placements WHERE retired = 0 ORDER BY sort_order ASC, item_uid ASC`))("读取节点顺序失败")
-	placementBranch := map[string]string{}
+	pRows, placementBranch := mustWrap(s.db.Query(ctx, `SELECT item_uid, branch_id, sort_order FROM tree_placements WHERE retired = 0 ORDER BY sort_order ASC, item_uid ASC`))("读取节点顺序失败"), map[string]string{}
 	for _, r := range pRows.Values {
 		placementBranch[rowStr(r, 0)] = rowStr(r, 1)
 	}
@@ -228,9 +219,7 @@ func (s *LibraryStore) MoveTreeNode(id, targetParentID, beforeID string) (err er
 	reordered := append(append(append(make([]sibling, 0, len(siblings)+1), siblings[:insertAt]...), sibling{cleanID, isBranch}), siblings[insertAt:]...)
 	nowMs, stmts := s.nowFn().UnixMilli(), make([]sqlite.Statement, len(reordered))
 	for i, sib := range reordered {
-		stmts[i] = pick(sib.isBranch,
-			stmt(`UPDATE tree_branches SET parent_id = ?, sort_order = ?, updated_at = ? WHERE id = ?`, cleanParent, i, nowMs, sib.id),
-			stmt(`UPDATE tree_placements SET branch_id = ?, sort_order = ?, updated_at = ? WHERE item_uid = ?`, cleanParent, i, nowMs, sib.id))
+		stmts[i] = pick(sib.isBranch, stmt(`UPDATE tree_branches SET parent_id = ?, sort_order = ?, updated_at = ? WHERE id = ?`, cleanParent, i, nowMs, sib.id), stmt(`UPDATE tree_placements SET branch_id = ?, sort_order = ?, updated_at = ? WHERE item_uid = ?`, cleanParent, i, nowMs, sib.id))
 	}
 	mustWrap(s.db.Transaction(ctx, stmts))("更新资产树位置失败")
 	s.touchTree("")
@@ -250,8 +239,7 @@ func (s *LibraryStore) CurateAsset(itemIDOrUID, branchID, usageHint, note string
 		rows, qErr := s.db.Query(ctx, `SELECT id FROM tree_branches WHERE id = ? LIMIT 1`, cleanBranch)
 		guardf(qErr != nil || len(rows.Values) == 0, "目标分支不存在")
 	}
-	existingRows := mustWrap(s.db.Query(ctx, `SELECT version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at FROM asset_versions WHERE item_uid = ? ORDER BY version_num DESC LIMIT 1`, item.UID))("查询资产历史版本失败")
-	now := s.nowFn()
+	existingRows, now := mustWrap(s.db.Query(ctx, `SELECT version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at FROM asset_versions WHERE item_uid = ? ORDER BY version_num DESC LIMIT 1`, item.UID))("查询资产历史版本失败"), s.nowFn()
 	nowMs := now.UnixMilli()
 	var stmts []sqlite.Statement
 	if len(existingRows.Values) > 0 {
@@ -266,10 +254,7 @@ func (s *LibraryStore) CurateAsset(itemIDOrUID, branchID, usageHint, note string
 	if rows, qErr := s.db.Query(ctx, `SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tree_placements WHERE branch_id = ? AND retired = 0`, cleanBranch); qErr == nil && len(rows.Values) > 0 {
 		nextOrder = int(rowInt(rows.Values[0], 0))
 	}
-	stmts = append(stmts,
-		stmt(`INSERT INTO tree_placements(item_uid, branch_id, sort_order, usage_hint, pinned_version, retired, updated_at) VALUES (?, ?, ?, ?, NULL, 0, ?) ON CONFLICT(item_uid) DO UPDATE SET branch_id = excluded.branch_id, usage_hint = CASE WHEN excluded.usage_hint != '' THEN excluded.usage_hint ELSE tree_placements.usage_hint END, retired = 0, updated_at = excluded.updated_at`, item.UID, cleanBranch, nextOrder, trim(usageHint), nowMs),
-		stmt(`UPDATE items SET asset_tier = 'asset', tier_locked = 1, updated_at = ? WHERE id = ?`, nowMs, itemDBID(item)),
-	)
+	stmts = append(stmts, stmt(`INSERT INTO tree_placements(item_uid, branch_id, sort_order, usage_hint, pinned_version, retired, updated_at) VALUES (?, ?, ?, ?, NULL, 0, ?) ON CONFLICT(item_uid) DO UPDATE SET branch_id = excluded.branch_id, usage_hint = CASE WHEN excluded.usage_hint != '' THEN excluded.usage_hint ELSE tree_placements.usage_hint END, retired = 0, updated_at = excluded.updated_at`, item.UID, cleanBranch, nextOrder, trim(usageHint), nowMs), stmt(`UPDATE items SET asset_tier = 'asset', tier_locked = 1, updated_at = ? WHERE id = ?`, nowMs, itemDBID(item)))
 	mustWrap(s.db.Transaction(ctx, stmts))("精选上树失败")
 	_ = s.reloadItemsFromDB()
 	s.touchTree(item.ID)
@@ -287,15 +272,10 @@ func (s *LibraryStore) CommitAssetVersion(itemIDOrUID, textContent, note string)
 	defer cancel()
 	rows := mustWrap(s.db.Query(ctx, `SELECT COALESCE(MAX(version_num), 0) + 1 FROM asset_versions WHERE item_uid = ?`, item.UID))("读取当前版本号失败")
 	guardf(len(rows.Values) == 0, "读取当前版本号失败")
-	nextVer := max(1, int(rowInt(rows.Values[0], 0)))
-	now := s.nowFn()
+	nextVer, now := max(1, int(rowInt(rows.Values[0], 0))), s.nowFn()
 	nowMs, cleanNote := now.UnixMilli(), trim(note)
 	version := model.AssetVersion{ItemUID: item.UID, VersionNum: nextVer, SnapshotSHA: sha, ContentKind: contentKind, ByteSize: size, Note: cleanNote, MimeType: mimeType, Ext: ext, CreatedAt: now}
-	mustWrap(s.db.Transaction(ctx, []sqlite.Statement{
-		insertAssetVersion(version),
-		stmt(`INSERT INTO tree_placements(item_uid, branch_id, sort_order, usage_hint, pinned_version, retired, updated_at) VALUES (?, '', 0, '', NULL, 0, ?) ON CONFLICT(item_uid) DO UPDATE SET retired = 0, updated_at = excluded.updated_at`, item.UID, nowMs),
-		stmt(`UPDATE items SET asset_tier = 'asset', tier_locked = 1, updated_at = ? WHERE id = ?`, nowMs, itemDBID(item)),
-	}))("保存新版本失败")
+	mustWrap(s.db.Transaction(ctx, []sqlite.Statement{insertAssetVersion(version), stmt(`INSERT INTO tree_placements(item_uid, branch_id, sort_order, usage_hint, pinned_version, retired, updated_at) VALUES (?, '', 0, '', NULL, 0, ?) ON CONFLICT(item_uid) DO UPDATE SET retired = 0, updated_at = excluded.updated_at`, item.UID, nowMs), stmt(`UPDATE items SET asset_tier = 'asset', tier_locked = 1, updated_at = ? WHERE id = ?`, nowMs, itemDBID(item))}))("保存新版本失败")
 	_ = s.reloadItemsFromDB()
 	s.touchTree(item.ID)
 	return version, nil
@@ -327,10 +307,7 @@ func (s *LibraryStore) RetireTreeAsset(itemIDOrUID string) (err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	nowMs := s.nowFn().UnixMilli()
-	mustWrap(s.db.Transaction(ctx, []sqlite.Statement{
-		stmt(`UPDATE tree_placements SET retired = 1, updated_at = ? WHERE item_uid = ?`, nowMs, item.UID),
-		stmt(`UPDATE items SET asset_tier = 'source', tier_locked = 0, updated_at = ? WHERE id = ?`, nowMs, itemDBID(item)),
-	}))("取消精选失败")
+	mustWrap(s.db.Transaction(ctx, []sqlite.Statement{stmt(`UPDATE tree_placements SET retired = 1, updated_at = ? WHERE item_uid = ?`, nowMs, item.UID), stmt(`UPDATE items SET asset_tier = 'source', tier_locked = 0, updated_at = ? WHERE id = ?`, nowMs, itemDBID(item))}))("取消精选失败")
 	_ = s.reloadItemsFromDB()
 	s.touchTree(item.ID)
 	return nil
@@ -356,7 +333,9 @@ func (s *LibraryStore) GetAssetVersions(itemIDOrUID string) (out []model.AssetVe
 	for _, row := range vRows.Values {
 		out = append(out, scanAssetVersionRow(row, ""))
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].VersionNum < out[j].VersionNum })
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].VersionNum < out[j].VersionNum
+	})
 	return out, pinned, nil
 }
 func (s *LibraryStore) ResolveAssetVersion(itemIDOrUID string, versionNum int) (model.AssetVersion, error) {
@@ -391,8 +370,6 @@ func (s *LibraryStore) ReadAssetVersionText(itemIDOrUID string, versionNum int) 
 	text, err := ReadSnapshotText(*s.CurrentLocation, v)
 	return v, text, err
 }
-
-// ReadSnapshotText 校验各类切片，只有文本切片才返回正文。可脱离主线程使用。
 func ReadSnapshotText(loc libfs.LibraryLocation, v model.AssetVersion) (string, error) {
 	data, err := libfs.ReadSnapshotBytes(loc, v.SnapshotSHA)
 	if err != nil || v.ContentKind != "text" {
@@ -435,8 +412,7 @@ func (s *LibraryStore) captureItemSnapshot(loc libfs.LibraryLocation, item model
 var editableTextExts = map[string]bool{".md": true, ".markdown": true, ".txt": true, ".json": true, ".jsonc": true, ".yaml": true, ".yml": true, ".toml": true, ".go": true, ".js": true, ".mjs": true, ".cjs": true, ".ts": true, ".tsx": true, ".jsx": true, ".py": true, ".html": true, ".htm": true, ".css": true, ".scss": true, ".less": true, ".sql": true, ".sh": true, ".zsh": true, ".bash": true, ".xml": true, ".csv": true, ".tsv": true, ".log": true, ".ini": true, ".conf": true, ".cfg": true, ".rb": true, ".java": true, ".c": true, ".h": true, ".cpp": true, ".hpp": true, ".swift": true, ".rs": true, ".php": true, ".kt": true, ".lua": true, ".tex": true, ".r": true, ".pl": true, ".vue": true, ".svelte": true}
 
 func (s *LibraryStore) CanEditItemText(item model.AssetItem) bool {
-	if s == nil || s.db == nil || s.IsLibraryReadOnly || item.RelativePath == "" || item.Space == model.ItemSpaceCollection ||
-		item.FileHealth.Missing || item.SizeBytes > libfs.MaxEditableTextBytes || !(model.IsSearchableTextKind(item.Kind) || editableTextExts[model.NormalizeExt(item.Ext)]) {
+	if s == nil || s.db == nil || s.IsLibraryReadOnly || item.RelativePath == "" || item.Space == model.ItemSpaceCollection || item.FileHealth.Missing || item.SizeBytes > libfs.MaxEditableTextBytes || !(model.IsSearchableTextKind(item.Kind) || editableTextExts[model.NormalizeExt(item.Ext)]) {
 		return false
 	}
 	if m, ok := s.MountForItem(item); ok {
@@ -581,9 +557,7 @@ func (s *LibraryStore) createAuthoredFile(spec authoredFileSpec) (saved model.As
 			return model.AssetItem{}, fmt.Errorf("写入血缘关联失败: %w", rErr)
 		}
 	}
-	if rErr := s.reloadItemsFromDB(); rErr != nil {
-		return inserted, rErr
-	}
+	check(s.reloadItemsFromDB())
 	saved, ok := s.ItemByID(inserted.ID)
 	if !ok {
 		return inserted, fmt.Errorf("新建文件已落库但内存索引未刷新: %s", inserted.ID)
@@ -699,9 +673,7 @@ func (s *LibraryStore) SaveEditableTextItemAsCopy(itemID, content string) (loade
 	snap = sc
 	tier := pick(item.AssetTier != "", item.AssetTier, m.DefaultTier.DefaultTierForAuthoredFile())
 	saved := must(s.indexNewMountFile(item.MountID, newRel, absPath, "", snap.Sha256, tier, item.TierLocked, true))
-	if rErr := s.reloadItemsFromDB(); rErr != nil {
-		return saved, snap, rErr
-	}
+	check(s.reloadItemsFromDB())
 	loaded, ok = s.ItemByID(saved.ID)
 	if !ok {
 		return saved, snap, fmt.Errorf("副本已落库但索引未刷新: %s", saved.ID)
@@ -788,7 +760,6 @@ func nullableTier(tier model.AssetTier) any {
 	return pick[any](tier == model.AssetTierAsset || tier == model.AssetTierSource, string(tier), nil)
 }
 func boolToInt(v bool) int { return pick(v, 1, 0) }
-
 func insertAssetVersion(v model.AssetVersion) sqlite.Statement {
 	return stmt(`INSERT INTO asset_versions(item_uid, version_num, snapshot_sha, content_kind, byte_size, note, mime_type, ext, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, v.ItemUID, v.VersionNum, v.SnapshotSHA, v.ContentKind, v.ByteSize, v.Note, v.MimeType, v.Ext, v.CreatedAt.UnixMilli())
 }

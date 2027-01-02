@@ -8,45 +8,28 @@ import UnorganizedIcon from './UnorganizedIcon.vue'
 import SidebarTreeBranch from './SidebarTreeBranch.vue'
 import { ancestorPathsOf, findTreeNodeByPath } from '../utils/drawerTree'
 import { CLOTHESLINE_STEP, layoutClotheslineSlots } from '../utils/clotheslineLayout'
-
 const props = defineProps<{
-  saved?: SmartView[]
-  catalog?: TagCatalog
-  relatedTag?: string
-  canExplore?: boolean
-  activeSection: RailSection; counts: CountsDTO; untaggedPreviews?: string[]; mounts: MountDTO[]; tags: TagCountDTO[]; platforms?: CollectionPlatformDTO[]
-  activeScope: ScopeType; activeMountUid: string; activeSubPath: string; activePlatform: string; activeTags: string[]
-  treeByMount: Record<string, TreeNodeDTO[]>; loadingTreeMounts: Record<string, boolean>
+  saved?: SmartView[]; catalog?: TagCatalog; relatedTag?: string; canExplore?: boolean; activeSection: RailSection; counts: CountsDTO; untaggedPreviews?: string[]; mounts: MountDTO[]; tags: TagCountDTO[]; platforms?: CollectionPlatformDTO[]
+  activeScope: ScopeType; activeMountUid: string; activeSubPath: string; activePlatform: string; activeTags: string[]; treeByMount: Record<string, TreeNodeDTO[]>; loadingTreeMounts: Record<string, boolean>
   connected: boolean; libraryReadOnly: boolean; screenshotRange?: ScreenshotRange
   // duplicateGroups 为精确 + 视觉重复总组数；0 时置灰不可点击。
-  duplicateGroups?: number; dedupActive?: boolean
-  cleanupRules?: ScreenshotCleanupRuleDTO[]; activeCleanupRuleId?: string; selectedCleanupRuleId?: string
+  duplicateGroups?: number; dedupActive?: boolean; cleanupRules?: ScreenshotCleanupRuleDTO[]; activeCleanupRuleId?: string; selectedCleanupRuleId?: string
 }>()
 const emit = defineEmits<{
-  'edit-tag': [mode: 'aliases' | 'merge' | 'archive' | 'restore' | 'undo', tag: string]
-  'explore': [tag: string]
-  'open-search': [view: SmartView]
-  'edit-search': [view: SmartView]
-  'remove-search': [id: string]
-  'select-scope': [scope: ScopeType]; 'select-platform': [platform: string]; 'select-mount': [mountUid: string, subPath?: string]
-  'expand-mount': [mountUid: string]; 'open-add-mount': []; 'toggle-mount-capability': [mountUid: string, next: MountCapability]
-  'rescan-mount': [mountUid: string]; 'remove-mount': [mountUid: string]; 'relocate-mount': [mountUid: string]
+  'edit-tag': [mode: 'aliases' | 'merge' | 'archive' | 'restore' | 'undo', tag: string]; 'explore': [tag: string]; 'open-search': [view: SmartView]; 'edit-search': [view: SmartView]
+  'remove-search': [id: string]; 'select-scope': [scope: ScopeType]; 'select-platform': [platform: string]; 'select-mount': [mountUid: string, subPath?: string]
+  'expand-mount': [mountUid: string]; 'open-add-mount': []; 'toggle-mount-capability': [mountUid: string, next: MountCapability]; 'rescan-mount': [mountUid: string]; 'remove-mount': [mountUid: string]; 'relocate-mount': [mountUid: string]
   'rename-mount': [mount: MountDTO]; 'edit-mount-props': [mount: MountDTO]; 'dissolve-mount': [mount: MountDTO]
-  'toggle-global-tag': [tag: string]; 'open-create-tag': []; 'rename-tag': [tag: string]; 'delete-tag': [tag: string]
-  'export-collections': []; 'open-platform-manager': []
-  'select-screenshot-range': [range: ScreenshotRange]; 'open-screenshot-cleanup': []
-  'select-cleanup-rule': [rule: ScreenshotCleanupRuleDTO]; 'toggle-cleanup-rule-dot': [ruleId: string]
-  'open-create-cleanup-rule': []; 'edit-cleanup-rule': [rule: ScreenshotCleanupRuleDTO]; 'delete-cleanup-rule': [rule: ScreenshotCleanupRuleDTO]
-  'open-dedup': []
+  'toggle-global-tag': [tag: string]; 'open-create-tag': []; 'rename-tag': [tag: string]; 'delete-tag': [tag: string]; 'export-collections': []; 'open-platform-manager': []
+  'select-screenshot-range': [range: ScreenshotRange]; 'open-screenshot-cleanup': []; 'select-cleanup-rule': [rule: ScreenshotCleanupRuleDTO]; 'toggle-cleanup-rule-dot': [ruleId: string]
+  'open-create-cleanup-rule': []; 'edit-cleanup-rule': [rule: ScreenshotCleanupRuleDTO]; 'delete-cleanup-rule': [rule: ScreenshotCleanupRuleDTO]; 'open-dedup': []
 }>()
-
 const expanded = reactive<Record<string, boolean>>({}), expandedPaths = reactive<Record<string, boolean>>({})
 const menuUid = ref(''), menuTag = ref(''), menuRuleId = ref(''), menuPos = ref<Record<string, string>>({}), menuRef = ref<HTMLElement | null>(null)
-const bodyRef = ref<HTMLElement | null>(null), fadeActive = ref(false), fadeStart = ref('0px'), fadeEnd = ref('0px')
-const unorgStripRef = ref<HTMLElement | null>(null), unorgStripWidth = ref(236)
+const bodyRef = ref<HTMLElement | null>(null), fadeActive = ref(false), fadeStart = ref('0px'), fadeEnd = ref('0px'); const unorgStripRef = ref<HTMLElement | null>(null), unorgStripWidth = ref(236)
 const archiveOpen = ref(false), tagsOpen = ref(true)
-const visibleTags = computed(() => props.tags.filter(t => !props.catalog?.archived[t.tag]))
-const archivedTags = computed(() => props.tags.filter(t => props.catalog?.archived[t.tag]))
+const tagPartition = computed(() => { const vis: TagCountDTO[] = [], arch: TagCountDTO[] = [], map = props.catalog?.archived; for (const t of props.tags) (map?.[t.tag] ? arch : vis).push(t); return { vis, arch } })
+const visibleTags = computed(() => tagPartition.value.vis), archivedTags = computed(() => tagPartition.value.arch)
 const ruleSummary = (v: SmartView) => {
   const parts: string[] = []
   if (v.tags?.length) parts.push(`含 ${v.tags.map(t => '#' + t).join(' ')}`)
@@ -59,13 +42,10 @@ const screenshotRanges: { value: ScreenshotRange; label: string; icon: 'camera' 
   { value: 'all', label: '全部截屏', icon: 'camera' },
   { value: 'today', label: '今天', icon: 'calendar' },
   { value: 'week', label: '本周', icon: 'calendar' },
-]
-const cleanupRulesList = computed(() => props.cleanupRules ?? [])
-const hasDuplicates = computed(() => (props.duplicateGroups ?? 0) > 0)
+]; const cleanupRulesList = computed(() => props.cleanupRules ?? []); const hasDuplicates = computed(() => (props.duplicateGroups ?? 0) > 0)
 const activeMenuMount = computed(() => menuUid.value ? visibleMounts.value.find((m) => m.uid === menuUid.value) ?? null : null)
 const activeMenuRule = computed(() => menuRuleId.value ? cleanupRulesList.value.find((r) => r.id === menuRuleId.value) ?? null : null)
-const unorganizedSlots = computed(() => layoutClotheslineSlots(props.untaggedPreviews ?? [], unorgStripWidth.value))
-const unorganizedCountLabel = computed(() => (props.counts.untagged ?? 0).toLocaleString('en-US'))
+const unorganizedSlots = computed(() => layoutClotheslineSlots(props.untaggedPreviews ?? [], unorgStripWidth.value)); const unorganizedCountLabel = computed(() => (props.counts.untagged ?? 0).toLocaleString('en-US'))
 const thumbStyle = (slot: ReturnType<typeof layoutClotheslineSlots>[number]) => ({
   '--offset': slot.offset,
   '--step': `${CLOTHESLINE_STEP}px`,
@@ -77,30 +57,16 @@ const thumbStyle = (slot: ReturnType<typeof layoutClotheslineSlots>[number]) => 
   zIndex: slot.zIndex,
 })
 function placeMenu(ev: MouseEvent, menuH = 120) {
-  const btn = ev.currentTarget as HTMLElement | null
-  const r = btn?.getBoundingClientRect()
+  const btn = ev.currentTarget as HTMLElement | null; const r = btn?.getBoundingClientRect()
   if (r) {
-    const menuW = 136
-    const leftRight = r.right + 6
-    const left = leftRight + menuW <= window.innerWidth - 8 ? leftRight : Math.max(8, r.left - menuW - 6)
-    const top = Math.min(window.innerHeight - menuH, Math.max(8, r.top - 4))
+    const menuW = 136; const leftRight = r.right + 6; const left = leftRight + menuW <= window.innerWidth - 8 ? leftRight : Math.max(8, r.left - menuW - 6); const top = Math.min(window.innerHeight - menuH, Math.max(8, r.top - 4))
     menuPos.value = { top: `${Math.round(top)}px`, left: `${Math.round(left)}px` }
   }
 }
 const closeAllMenus = () => { menuUid.value = ''; menuTag.value = ''; menuRuleId.value = '' }
-function openMountMenu(m: MountDTO, ev: MouseEvent) {
-  if (menuUid.value === m.uid) { closeAllMenus(); return }
-  closeAllMenus(); placeMenu(ev, 164); menuUid.value = m.uid
-}
-function openTagMenu(tag: string, ev: MouseEvent) {
-  if (menuTag.value === tag) { closeAllMenus(); return }
-  closeAllMenus(); placeMenu(ev, 208); menuTag.value = tag
-}
-function openRuleMenu(rule: ScreenshotCleanupRuleDTO, ev: MouseEvent) {
-  if (menuRuleId.value === rule.id) { closeAllMenus(); return }
-  closeAllMenus(); placeMenu(ev, 96); menuRuleId.value = rule.id
-}
-const closeMountMenu = closeAllMenus
+const toggleMenu = (target: typeof menuUid, val: string, ev: MouseEvent, h: number) => { if (target.value === val) { closeAllMenus(); return }; closeAllMenus(); placeMenu(ev, h); target.value = val }
+const openMountMenu = (m: MountDTO, ev: MouseEvent) => toggleMenu(menuUid, m.uid, ev, 164); const openTagMenu = (tag: string, ev: MouseEvent) => toggleMenu(menuTag, tag, ev, 208)
+const openRuleMenu = (rule: ScreenshotCleanupRuleDTO, ev: MouseEvent) => toggleMenu(menuRuleId, rule.id, ev, 96); const closeMountMenu = closeAllMenus
 const onMenuOutsideDown = (e: PointerEvent) => {
   if (!menuUid.value && !menuTag.value && !menuRuleId.value) return
   const t = e.target as Node | null
@@ -109,132 +75,76 @@ const onMenuOutsideDown = (e: PointerEvent) => {
   closeAllMenus()
 }
 const onMenuKeydown = (e: KeyboardEvent) => { if ((menuUid.value || menuTag.value || menuRuleId.value) && e.key === 'Escape') { e.stopPropagation(); closeAllMenus() } }
-const platformNavOptions = computed(() => buildPlatformNavOptions(props.platforms))
-const panelTitle = computed(() => ({ library: '资产库', collections: '收藏夹', screenshots: '截屏', extensions: '扩展' }[props.activeSection]))
-
+const platformNavOptions = computed(() => buildPlatformNavOptions(props.platforms)); const panelTitle = computed(() => ({ library: '资产库', collections: '收藏夹', screenshots: '截屏', extensions: '扩展' }[props.activeSection]))
 function onMountRowClick(uid: string) {
-  if (props.activeScope === 'mount' && props.activeMountUid === uid && !props.activeSubPath) {
-    expanded[uid] = !expanded[uid]; if (expanded[uid]) emit('expand-mount', uid)
-    void nextTick(updateScrollFade); return
-  }
-  expanded[uid] = true; emit('expand-mount', uid); emit('select-mount', uid)
-  void nextTick(updateScrollFade)
+  if (props.activeScope === 'mount' && props.activeMountUid === uid && !props.activeSubPath) { expanded[uid] = !expanded[uid]; if (expanded[uid]) emit('expand-mount', uid); void nextTick(updateScrollFade); return }
+  expanded[uid] = true; emit('expand-mount', uid); emit('select-mount', uid); void nextTick(updateScrollFade)
 }
-function isNodeExpanded(mountUid: string, node: TreeNodeDTO) {
-  return Boolean(expandedPaths[`${mountUid}:${node.path}`])
-}
+function isNodeExpanded(mountUid: string, node: TreeNodeDTO) { return Boolean(expandedPaths[`${mountUid}:${node.path}`]) }
 function revealVertically(target: HTMLElement | null) {
   const scroller = bodyRef.value
   if (!scroller || !target) return
-  const r = target.getBoundingClientRect(), b = scroller.getBoundingClientRect()
-  let top = scroller.scrollTop
+  const r = target.getBoundingClientRect(), b = scroller.getBoundingClientRect(); let top = scroller.scrollTop
   if (r.bottom > b.bottom - 20) top += r.bottom - (b.bottom - 20)
   else if (r.top < b.top + 20) top -= (b.top + 20) - r.top
-  if (top !== scroller.scrollTop) {
-    const smooth = window.matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.dataset.motionPaused === 'true'
-    scroller.scrollTo({ top, behavior: smooth ? 'auto' : 'smooth' })
-  }
+  if (top !== scroller.scrollTop) { const smooth = window.matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.dataset.motionPaused === 'true'; scroller.scrollTo({ top, behavior: smooth ? 'auto' : 'smooth' }) }
   void nextTick(updateScrollFade)
 }
 function onSubNodeClick(mountUid: string, node: TreeNodeDTO, ev?: MouseEvent | KeyboardEvent) {
   const key = `${mountUid}:${node.path}`, isCurrent = props.activeScope === 'mount' && props.activeMountUid === mountUid && props.activeSubPath === node.path
   if (node.children.length) expandedPaths[key] = isCurrent ? !expandedPaths[key] : true
-  emit('select-mount', mountUid, node.path)
-  const row = ev?.currentTarget instanceof HTMLElement ? ev.currentTarget : null
+  emit('select-mount', mountUid, node.path); const row = ev?.currentTarget instanceof HTMLElement ? ev.currentTarget : null
   if (row) void nextTick(() => revealVertically(row))
 }
-function visibleDirectoryRows(): HTMLElement[] {
-  if (!bodyRef.value) return []
-  return [...bodyRef.value.querySelectorAll<HTMLElement>('.section-body .row-main, .section-body .sub-row')].filter(el => el.getClientRects().length > 0)
-}
-function focusTreeRow(el: HTMLElement | null | undefined) {
-  if (!el) return
-  el.focus({ preventScroll: true })
-  revealVertically(el)
-}
+function visibleDirectoryRows(): HTMLElement[] { if (!bodyRef.value) return []; return [...bodyRef.value.querySelectorAll<HTMLElement>('.section-body .row-main, .section-body .sub-row')].filter(el => el.getClientRects().length > 0) }
+function focusTreeRow(el: HTMLElement | null | undefined) { if (!el) return; el.focus({ preventScroll: true }); revealVertically(el) }
 function onTreeKeydown(ev: KeyboardEvent, mountUid: string, node: TreeNodeDTO) {
   if (ev.isComposing || ev.keyCode === 229 || ev.metaKey || ev.ctrlKey || ev.altKey) return
   if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp' && ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return
   const row = ev.currentTarget instanceof HTMLElement ? ev.currentTarget : null
   if (!row || !bodyRef.value) return
-  ev.preventDefault()
-  const key = `${mountUid}:${node.path}`, hasChildren = node.children.length > 0
+  ev.preventDefault(); const key = `${mountUid}:${node.path}`, hasChildren = node.children.length > 0
   if (ev.key === 'ArrowRight') {
     if (hasChildren && !expandedPaths[key]) { expandedPaths[key] = true; void nextTick(updateScrollFade); return }
-    if (hasChildren) {
-      const rows = visibleDirectoryRows(), next = rows[rows.indexOf(row) + 1]
-      if (next?.classList.contains('sub-row')) focusTreeRow(next)
-    }
+    if (hasChildren) { const rows = visibleDirectoryRows(), next = rows[rows.indexOf(row) + 1]; if (next?.classList.contains('sub-row')) focusTreeRow(next) }
     return
   }
   if (ev.key === 'ArrowLeft') {
     if (hasChildren && expandedPaths[key]) { expandedPaths[key] = false; void nextTick(updateScrollFade); return }
-    const parentPath = node.path.includes('/') ? node.path.slice(0, node.path.lastIndexOf('/')) : ''
-    const prev = parentPath
+    const parentPath = node.path.includes('/') ? node.path.slice(0, node.path.lastIndexOf('/')) : ''; const prev = parentPath
       ? [...bodyRef.value.querySelectorAll<HTMLElement>('.section-body .sub-row')].find(el => (el.getAttribute('title') || '') === parentPath)
       : row.closest('.mount-wrap')?.querySelector<HTMLElement>(':scope > .mount-row .row-main')
-    focusTreeRow(prev)
-    return
+    focusTreeRow(prev); return
   }
-  const rows = visibleDirectoryRows(), i = rows.indexOf(row)
-  const target = rows[ev.key === 'ArrowDown' ? Math.min(rows.length - 1, i + 1) : Math.max(0, i - 1)]
-  focusTreeRow(target)
+  const rows = visibleDirectoryRows(), i = rows.indexOf(row); const target = rows[ev.key === 'ArrowDown' ? Math.min(rows.length - 1, i + 1) : Math.max(0, i - 1)]; focusTreeRow(target)
 }
 // 外部路由/前进后退/搜索跳转选中深层目录时，自动展开该挂载与祖先链，并补齐尚未加载的目录树。
 function ensureActiveSubtreeVisible(mountUid: string, subPath: string) {
   if (!mountUid) return
   expanded[mountUid] = true
-  if (!props.treeByMount[mountUid]) {
-    if (!props.loadingTreeMounts[mountUid]) emit('expand-mount', mountUid)
-    return
-  }
-  for (const anc of ancestorPathsOf(subPath)) {
-    if (findTreeNodeByPath(props.treeByMount[mountUid], anc)) expandedPaths[`${mountUid}:${anc}`] = true
-  }
+  if (!props.treeByMount[mountUid]) { if (!props.loadingTreeMounts[mountUid]) emit('expand-mount', mountUid); return }
+  for (const anc of ancestorPathsOf(subPath)) { if (findTreeNodeByPath(props.treeByMount[mountUid], anc)) expandedPaths[`${mountUid}:${anc}`] = true }
   void nextTick(updateScrollFade)
 }
 watch(() => [props.activeSection, props.activeScope, props.activeMountUid, props.activeSubPath] as const, () => {
-  if (props.activeSection === 'library' && props.activeScope === 'mount' && props.activeMountUid) {
-    ensureActiveSubtreeVisible(props.activeMountUid, props.activeSubPath)
-  }
+  if (props.activeSection === 'library' && props.activeScope === 'mount' && props.activeMountUid) { ensureActiveSubtreeVisible(props.activeMountUid, props.activeSubPath) }
 }, { immediate: true })
 watch(() => props.activeMountUid ? props.treeByMount[props.activeMountUid] : undefined, (nodes) => {
   if (nodes && props.activeScope === 'mount' && props.activeMountUid) ensureActiveSubtreeVisible(props.activeMountUid, props.activeSubPath)
 })
 function updateScrollFade() {
-  const el = bodyRef.value; if (!el) return
-  fadeActive.value = el.scrollHeight > el.clientHeight + 1
-  fadeStart.value = el.scrollTop > 8 ? '20px' : '0px'
+  const el = bodyRef.value; if (!el) return; fadeActive.value = el.scrollHeight > el.clientHeight + 1; fadeStart.value = el.scrollTop > 8 ? '20px' : '0px'
   fadeEnd.value = el.scrollHeight - el.scrollTop - el.clientHeight > 8 ? '20px' : '0px'
 }
-let fadeObserver: ResizeObserver | null = null
-let stripObserver: ResizeObserver | null = null
-function syncStripWidth() {
-  const w = unorgStripRef.value?.clientWidth ?? 0
-  if (w > 0) unorgStripWidth.value = w
-}
-watch(unorgStripRef, (el) => {
-  stripObserver?.disconnect()
-  if (el && typeof ResizeObserver !== 'undefined') {
-    stripObserver = new ResizeObserver(syncStripWidth)
-    stripObserver.observe(el)
-    syncStripWidth()
-  }
-})
+let fadeObserver: ResizeObserver | null = null; let stripObserver: ResizeObserver | null = null
+function syncStripWidth() { const w = unorgStripRef.value?.clientWidth ?? 0; if (w > 0) unorgStripWidth.value = w }
+watch(unorgStripRef, (el) => { stripObserver?.disconnect(); if (el && typeof ResizeObserver !== 'undefined') { stripObserver = new ResizeObserver(syncStripWidth); stripObserver.observe(el); syncStripWidth() } })
 onMounted(() => {
   fadeObserver = new ResizeObserver(updateScrollFade)
   if (bodyRef.value) fadeObserver.observe(bodyRef.value)
-  syncStripWidth()
-  void nextTick(updateScrollFade)
-  window.addEventListener('pointerdown', onMenuOutsideDown, true)
-  window.addEventListener('keydown', onMenuKeydown, true)
+  syncStripWidth(); void nextTick(updateScrollFade); window.addEventListener('pointerdown', onMenuOutsideDown, true); window.addEventListener('keydown', onMenuKeydown, true)
 })
-onBeforeUnmount(() => {
-  fadeObserver?.disconnect()
-  stripObserver?.disconnect()
-  window.removeEventListener('pointerdown', onMenuOutsideDown, true)
-  window.removeEventListener('keydown', onMenuKeydown, true)
-})
+onBeforeUnmount(() => { fadeObserver?.disconnect(); stripObserver?.disconnect(); window.removeEventListener('pointerdown', onMenuOutsideDown, true); window.removeEventListener('keydown', onMenuKeydown, true) })
 </script>
 <template>
   <aside v-if="activeSection !== 'extensions'" class="sidebar" :aria-label="`${panelTitle}次级导航`">
@@ -254,48 +164,27 @@ onBeforeUnmount(() => {
             <IconSvg name="all" :size="16" /><span class="row-label">全部</span><span class="row-count">{{ counts.all }}</span>
           </button>
           <button type="button" class="unorganized-card" :class="{ 'is-active': activeScope === 'untagged' }" @click="emit('select-scope', 'untagged')">
-            <div class="unorg-head">
-              <UnorganizedIcon :size="16" class="unorg-icon" />
-              <span class="unorg-label">未整理</span>
-              <span class="unorg-count">{{ unorganizedCountLabel }}</span>
-            </div>
+            <div class="unorg-head"><UnorganizedIcon :size="16" class="unorg-icon" /><span class="unorg-label">未整理</span><span class="unorg-count">{{ unorganizedCountLabel }}</span></div>
             <div v-if="unorganizedSlots.length" ref="unorgStripRef" class="unorg-strip" aria-hidden="true">
               <svg class="unorg-cord" viewBox="0 0 220 20" preserveAspectRatio="none">
                 <defs>
                   <linearGradient id="unorg-cord-silver" x1="0" y1="0" x2="1" y2="0">
-                    <stop offset="0%" stop-color="#c3c8d1" />
-                    <stop offset="28%" stop-color="#dde1e8" />
-                    <stop offset="50%" stop-color="#eef1f6" />
-                    <stop offset="72%" stop-color="#d5dae2" />
+                    <stop offset="0%" stop-color="#c3c8d1" /><stop offset="28%" stop-color="#dde1e8" /><stop offset="50%" stop-color="#eef1f6" /><stop offset="72%" stop-color="#d5dae2" />
                     <stop offset="100%" stop-color="#bcc2cc" />
                   </linearGradient>
                 </defs>
-                <path class="cord-shadow" d="M0 5.1 Q110 12.1 220 5.1" />
-                <path class="cord-base" d="M0 4.5 Q110 11.5 220 4.5" stroke="url(#unorg-cord-silver)" />
-                <path class="cord-sheen" d="M0 4.05 Q110 11.05 220 4.05" />
+                <path class="cord-shadow" d="M0 5.1 Q110 12.1 220 5.1" /><path class="cord-base" d="M0 4.5 Q110 11.5 220 4.5" stroke="url(#unorg-cord-silver)" /><path class="cord-sheen" d="M0 4.05 Q110 11.05 220 4.05" />
               </svg>
               <span v-for="(slot, idx) in unorganizedSlots" :key="slot.key" class="unorg-hang" :style="thumbStyle(slot)">
                 <svg class="unorg-clip" viewBox="0 0 18 28" aria-hidden="true">
                   <defs>
                     <linearGradient :id="`wood-front-${idx}`" x1="0" y1="0" x2="1" y2="0">
-                      <stop offset="0%" stop-color="#ddb689" />
-                      <stop offset="48%" stop-color="#cea476" />
-                      <stop offset="84%" stop-color="#b88c5c" />
-                      <stop offset="100%" stop-color="#9b7247" />
+                      <stop offset="0%" stop-color="#ddb689" /><stop offset="48%" stop-color="#cea476" /><stop offset="84%" stop-color="#b88c5c" /><stop offset="100%" stop-color="#9b7247" />
                     </linearGradient>
-                    <linearGradient :id="`wood-top-${idx}`" x1="0" y1="0" x2="1" y2="1">
-                      <stop offset="0%" stop-color="#e3c198" />
-                      <stop offset="100%" stop-color="#cea476" />
-                    </linearGradient>
-                    <linearGradient :id="`wood-back-${idx}`" x1="0" y1="0" x2="1" y2="1">
-                      <stop offset="0%" stop-color="#b38859" />
-                      <stop offset="100%" stop-color="#89623a" />
-                    </linearGradient>
+                    <linearGradient :id="`wood-top-${idx}`" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#e3c198" /><stop offset="100%" stop-color="#cea476" /></linearGradient>
+                    <linearGradient :id="`wood-back-${idx}`" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#b38859" /><stop offset="100%" stop-color="#89623a" /></linearGradient>
                     <linearGradient :id="`brass-coil-${idx}`" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stop-color="#fae4a2" />
-                      <stop offset="42%" stop-color="#c09142" />
-                      <stop offset="78%" stop-color="#69461a" />
-                      <stop offset="100%" stop-color="#8c6327" />
+                      <stop offset="0%" stop-color="#fae4a2" /><stop offset="42%" stop-color="#c09142" /><stop offset="78%" stop-color="#69461a" /><stop offset="100%" stop-color="#8c6327" />
                     </linearGradient>
                   </defs>
                   <!-- 后片深木色颌面：拉开前后层次与真实厚度 -->
@@ -338,29 +227,16 @@ onBeforeUnmount(() => {
             <div v-for="m in visibleMounts" :key="m.uid" class="mount-wrap">
               <div class="nav-row mount-row" :class="{ 'is-active': activeScope === 'mount' && activeMountUid === m.uid && !activeSubPath, 'is-offline': m.state !== 'online' }" :data-drop-mount-uid="!libraryReadOnly && m.state === 'online' && m.capability === 'read_write' ? m.uid : undefined" :data-drop-mount-name="m.name">
                 <button type="button" class="row-main" :title="m.rootPath" :aria-expanded="Boolean(expanded[m.uid] && treeByMount[m.uid]?.length)" @click="onMountRowClick(m.uid)">
-                  <IconSvg :name="(expanded[m.uid] && treeByMount[m.uid]?.length) ? 'folder-open' : 'folder'" :size="16" />
-                  <span class="row-label">{{ m.name }}</span>
+                  <IconSvg :name="(expanded[m.uid] && treeByMount[m.uid]?.length) ? 'folder-open' : 'folder'" :size="16" /><span class="row-label">{{ m.name }}</span>
                 </button>
-                <span v-if="m.capability === 'read_only'" class="cap-badge">只读</span>
-                <span v-if="m.state !== 'online'" class="cap-badge is-offline">离线</span>
+                <span v-if="m.capability === 'read_only'" class="cap-badge">只读</span><span v-if="m.state !== 'online'" class="cap-badge is-offline">离线</span>
                 <button type="button" class="row-action is-vertical" :class="{ 'is-open': menuUid === m.uid }" :aria-label="`管理 ${m.name}`" aria-haspopup="menu" :aria-expanded="menuUid === m.uid" data-tooltip="管理" @click.stop="openMountMenu(m, $event)"><IconSvg name="more" :size="14" disable-motion /></button>
                 <span class="row-count">{{ m.itemCount }}</span>
               </div>
               <div v-if="expanded[m.uid] && (loadingTreeMounts[m.uid] || treeByMount[m.uid]?.length)" class="subtree">
                 <span v-if="loadingTreeMounts[m.uid]" class="subtree-hint">读取子目录…</span>
                 <template v-else>
-                  <SidebarTreeBranch
-                    v-for="node in treeByMount[m.uid]"
-                    :key="node.path"
-                    :mount-uid="m.uid"
-                    :node="node"
-                    :depth="1"
-                    :active-mount-uid="activeMountUid"
-                    :active-sub-path="activeScope === 'mount' ? activeSubPath : ''"
-                    :is-expanded="isNodeExpanded"
-                    :on-node-click="onSubNodeClick"
-                    :on-node-keydown="onTreeKeydown"
-                  />
+                  <SidebarTreeBranch v-for="node in treeByMount[m.uid]" :key="node.path" :mount-uid="m.uid" :node="node" :depth="1" :active-mount-uid="activeMountUid" :active-sub-path="activeScope === 'mount' ? activeSubPath : ''" :is-expanded="isNodeExpanded" :on-node-click="onSubNodeClick" :on-node-keydown="onTreeKeydown"/>
                 </template>
               </div>
             </div>
@@ -379,17 +255,14 @@ onBeforeUnmount(() => {
         <section class="nav-section" aria-label="标签">
           <div class="section-head">
             <button type="button" class="section-toggle" :aria-expanded="tagsOpen" @click="tagsOpen = !tagsOpen">
-              <span class="section-label">标签</span>
-              <IconSvg :name="tagsOpen ? 'chevron-down' : 'chevron-right'" :size="12" class="section-chevron" disable-motion />
+              <span class="section-label">标签</span><IconSvg :name="tagsOpen ? 'chevron-down' : 'chevron-right'" :size="12" class="section-chevron" disable-motion />
             </button>
             <button v-if="!libraryReadOnly" type="button" class="section-add-btn" aria-label="新建标签" data-tooltip="新建标签或规则组" @click="emit('open-create-tag')"><IconSvg name="plus" :size="14" /></button>
           </div>
           <div v-if="tagsOpen" class="section-body">
             <template v-for="item in visibleTags" :key="item.tag">
             <div class="nav-row tag-row" :class="{ 'is-active': !relatedTag && activeTags.includes(item.tag) }">
-              <button type="button" class="row-main" @click="emit('toggle-global-tag', item.tag)">
-                <IconSvg name="tag" :size="16" /><span class="row-label">{{ item.tag }}</span>
-              </button>
+              <button type="button" class="row-main" @click="emit('toggle-global-tag', item.tag)"><IconSvg name="tag" :size="16" /><span class="row-label">{{ item.tag }}</span></button>
               <button v-if="!libraryReadOnly" type="button" class="row-action is-vertical" :class="{ 'is-open': menuTag === item.tag }" :aria-label="`管理标签 ${item.tag}`" aria-haspopup="menu" :aria-expanded="menuTag === item.tag" data-tooltip="管理" @click.stop="openTagMenu(item.tag, $event)"><IconSvg name="more" :size="14" disable-motion /></button>
               <span class="row-count">{{ item.count }}</span>
             </div>
@@ -432,9 +305,7 @@ onBeforeUnmount(() => {
               <button type="button" class="rule-dot-btn" :class="{ 'is-checked': selectedCleanupRuleId === rule.id }" :aria-label="`选择 ${rule.label}`" :aria-pressed="selectedCleanupRuleId === rule.id" @click.stop="emit('toggle-cleanup-rule-dot', rule.id)">
                 <span class="rule-dot" aria-hidden="true" />
               </button>
-              <button type="button" class="row-main" @click="emit('select-cleanup-rule', rule)">
-                <span class="row-label">{{ rule.label }}</span>
-              </button>
+              <button type="button" class="row-main" @click="emit('select-cleanup-rule', rule)"><span class="row-label">{{ rule.label }}</span></button>
               <button type="button" class="row-action is-vertical" :class="{ 'is-open': menuRuleId === rule.id }" :aria-label="`管理 ${rule.label}`" aria-haspopup="menu" :aria-expanded="menuRuleId === rule.id" data-tooltip="管理" @click.stop="openRuleMenu(rule, $event)"><IconSvg name="more" :size="14" disable-motion /></button>
             </div>
           </div>
@@ -447,12 +318,8 @@ onBeforeUnmount(() => {
           <span class="menu-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" /></svg></span>
           <span>重命名</span>
         </button>
-        <button type="button" role="menuitem" :disabled="libraryReadOnly" @click="emit('edit-mount-props', activeMenuMount); closeMountMenu()">
-          <IconSvg name="sliders" :size="14" disable-motion /><span>属性编辑</span>
-        </button>
-        <button type="button" role="menuitem" @click="emit('rescan-mount', activeMenuMount.uid); closeMountMenu()">
-          <IconSvg name="refresh" :size="14" disable-motion /><span>同步</span>
-        </button>
+        <button type="button" role="menuitem" :disabled="libraryReadOnly" @click="emit('edit-mount-props', activeMenuMount); closeMountMenu()"><IconSvg name="sliders" :size="14" disable-motion /><span>属性编辑</span></button>
+        <button type="button" role="menuitem" @click="emit('rescan-mount', activeMenuMount.uid); closeMountMenu()"><IconSvg name="refresh" :size="14" disable-motion /><span>同步</span></button>
         <button v-if="activeMenuMount.state !== 'online'" type="button" role="menuitem" @click="emit('relocate-mount', activeMenuMount.uid); closeMountMenu()">
           <IconSvg name="relink" :size="14" disable-motion /><span>重新指定位置</span>
         </button>
@@ -470,11 +337,8 @@ onBeforeUnmount(() => {
         </button>
         <button type="button" role="menuitem" @click="emit('edit-tag', 'aliases', menuTag); closeAllMenus()"><IconSvg name="tag" :size="14" /><span>编辑别名</span></button>
         <button v-if="visibleTags.length > 1" type="button" role="menuitem" @click="emit('edit-tag', 'merge', menuTag); closeAllMenus()"><IconSvg name="link" :size="14" /><span>合并到…</span></button>
-        <button type="button" role="menuitem" @click="emit('edit-tag', 'archive', menuTag); closeAllMenus()"><IconSvg name="archive" :size="14" /><span>归档</span></button>
-        <hr class="menu-sep" aria-hidden="true" />
-        <button type="button" role="menuitem" class="is-danger" :disabled="libraryReadOnly" @click="emit('delete-tag', menuTag); closeAllMenus()">
-          <IconSvg name="trash" :size="14" disable-motion /><span>删除</span>
-        </button>
+        <button type="button" role="menuitem" @click="emit('edit-tag', 'archive', menuTag); closeAllMenus()"><IconSvg name="archive" :size="14" /><span>归档</span></button><hr class="menu-sep" aria-hidden="true" />
+        <button type="button" role="menuitem" class="is-danger" :disabled="libraryReadOnly" @click="emit('delete-tag', menuTag); closeAllMenus()"><IconSvg name="trash" :size="14" disable-motion /><span>删除</span></button>
       </div>
       <div v-else-if="activeMenuRule" ref="menuRef" class="mount-menu-card" role="menu" :aria-label="`${activeMenuRule.label} 菜单`" :style="menuPos">
         <button type="button" role="menuitem" :disabled="libraryReadOnly" @click="emit('edit-cleanup-rule', activeMenuRule); closeAllMenus()">
@@ -491,10 +355,10 @@ onBeforeUnmount(() => {
 </template>
 <style scoped>
 .sidebar {
-  --directory-child: color-mix(in srgb, var(--ds-foreground-primary) 54%, var(--ds-foreground-secondary));
-  --directory-leaf: var(--ds-foreground-secondary);
-  --directory-line: color-mix(in srgb, var(--ds-foreground-secondary) 26%, transparent);
-  width: 100%; height: 100%; min-width: 0; display: flex; flex-direction: column; background: var(--ds-background-primary); user-select: none; }
+--directory-child: color-mix(in srgb, var(--ds-foreground-primary) 54%, var(--ds-foreground-secondary));
+--directory-leaf: var(--ds-foreground-secondary);
+--directory-line: color-mix(in srgb, var(--ds-foreground-secondary) 26%, transparent);
+width: 100%; height: 100%; min-width: 0; display: flex; flex-direction: column; background: var(--ds-background-primary); user-select: none; }
 .panel-head { position: relative; height: var(--window-header-height, 40px); padding: 0 var(--ds-space-md) 0 var(--ds-space-lg); display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-xs); flex-shrink: 0; background: var(--ds-background-primary); border-bottom: var(--ds-border-width) solid var(--ds-border-subtle); }
 .panel-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-body); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
 .panel-head-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
@@ -537,7 +401,6 @@ onBeforeUnmount(() => {
 .row-action.is-vertical :deep(.icon-glyph) { transform: rotate(90deg); }
 .nav-row:hover .row-action, .nav-row:focus-within .row-action, .row-action.is-open { opacity: 1; } .row-action:hover, .row-action.is-open { background: var(--ds-surface-tertiary); color: var(--ds-foreground-primary); }
 .cap-badge { color: var(--ds-foreground-tertiary); font-size: var(--ds-text-mini); white-space: nowrap; } .cap-badge.is-offline { color: var(--ds-gold-foreground); }
-/* 图8 复刻：「未整理」卡片（零 border 占位确保与「全部」0px 误差共线 + 小号桃木夹挂线阵风微晃） */
 .unorganized-card { width: 100%; margin-top: var(--ds-space-xs); padding: 8px var(--ds-space-sm) 10px; border: 0; border-radius: var(--ds-radius-xl); background: var(--ds-background-elevated); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle); display: flex; flex-direction: column; align-items: stretch; gap: 6px; text-align: left; color: var(--ds-foreground-primary); overflow: hidden; transition: background-color var(--ds-duration-fast), box-shadow var(--ds-duration-fast); }
 .unorganized-card:hover { box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-strong); }
 .unorganized-card.is-active { background: var(--ds-nav-selected); box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-strong); }
@@ -554,24 +417,21 @@ onBeforeUnmount(() => {
 .unorg-cord .cord-base { fill: none; stroke-width: 1.7; vector-effect: non-scaling-stroke; stroke-linecap: round; }
 .unorg-cord .cord-sheen { fill: none; stroke: rgb(255 255 255 / 0.72); stroke-width: 0.65; vector-effect: non-scaling-stroke; stroke-linecap: round; }
 .unorg-hang { position: absolute; top: 6px; left: 50%; margin-left: -19px; padding-top: 4px; transform-origin: center 1px; transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); animation: unorg-sway var(--sway-dur, 6.5s) ease-in-out var(--sway-delay, 0s) infinite; will-change: transform; }
-/* 立体棕黄色双片木夹：厚木明暗层次 + 内凹暗影 + 黄铜螺旋弹簧与抱臂 */
 .unorg-clip { position: absolute; top: -1.5px; left: 50%; z-index: 3; width: 7px; height: 11px; margin-left: -3.5px; pointer-events: none; overflow: visible; filter: drop-shadow(0 1.2px 1.6px rgb(48 26 8 / 0.36)); }
 .unorg-thumb { display: block; width: 38px; height: 32px; object-fit: cover; object-position: top center; border-radius: var(--ds-radius-xs); border: 2px solid var(--ds-background-elevated); background: var(--ds-surface-secondary); box-shadow: 0 2px 5px oklch(0% 0 0 / 0.18); transition: box-shadow var(--ds-duration-fast) var(--ds-easing-standard); }
 .unorganized-card:hover .unorg-thumb { box-shadow: 0 4px 8px oklch(0% 0 0 / 0.22); }
-/* 参照挂线刘海 DampedPendulumAngle(stiffness=38, damping=2.4) + 0.30s 阵风推起 + 静息等待自然回落 */
 @keyframes unorg-sway {
-  0% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); }
-  4.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg))); }
-  12.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.54)); }
-  20.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg) * 0.29)); }
-  28.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.16)); }
-  36.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg) * 0.08)); }
-  44.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.04)); }
-  53.8%, 100% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); }
+0% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); }
+4.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg))); }
+12.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.54)); }
+20.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg) * 0.29)); }
+28.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.16)); }
+36.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) + var(--gust, 2.6deg) * 0.08)); }
+44.6% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(calc(var(--tilt, 0deg) - var(--gust, 2.6deg) * 0.04)); }
+53.8%, 100% { transform: translate(calc(var(--offset, 0) * var(--step, 26px)), var(--hang-y, 0px)) rotate(var(--tilt, 0deg)); }
 }
 @media (prefers-reduced-motion: reduce) { .unorg-hang { animation: none; } }
 html[data-motion-paused='true'] .unorg-hang { animation: none; }
-/* 图4 复刻：竖向三点功能卡片（紧凑宽度，从按钮右侧弹出） */
 .mount-menu-card { position: fixed; z-index: 260; min-width: 132px; padding: 4px; border-radius: var(--ds-radius-lg); background: var(--ds-background-elevated); border: var(--ds-border-width) solid var(--ds-border-strong); box-shadow: 0 10px 28px oklch(0% 0 0 / 0.12), 0 1px 3px oklch(0% 0 0 / 0.06); display: flex; flex-direction: column; gap: 1px; }
 .mount-menu-card button { width: 100%; height: 30px; padding: 0 8px; border-radius: var(--ds-radius-md); display: flex; align-items: center; justify-content: flex-start; gap: 8px; font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); font-weight: var(--ds-weight-regular); color: var(--ds-foreground-primary); text-align: left; white-space: nowrap; transition: background-color var(--ds-duration-fast); }
 .mount-menu-card button:hover:not(:disabled), .mount-menu-card button:focus-visible { background: var(--ds-surface-secondary); }
@@ -580,7 +440,6 @@ html[data-motion-paused='true'] .unorg-hang { animation: none; }
 .mount-menu-card button.is-danger:hover:not(:disabled) { background: var(--ds-danger-tint); }
 .mount-menu-card .menu-ico { flex: none; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; }
 .mount-menu-card .menu-sep { border: 0; border-top: var(--ds-border-width) solid var(--ds-border-subtle); margin: 4px 6px; }
-/* 线干落在父级图标中心，最后一项只画到本行中线；递归子项内部样式在 SidebarTreeBranch.vue 自包含声明。 */
 .mount-row:not(.is-offline) .row-label, .nav-group .row-label { color: var(--ds-foreground-primary); font-weight: var(--ds-weight-medium); }
 .subtree { --indent: 20px; --axis: calc(var(--ds-space-sm) + var(--ds-size-xs) / 2); }
 .subtree-hint { padding-left: var(--indent); }
