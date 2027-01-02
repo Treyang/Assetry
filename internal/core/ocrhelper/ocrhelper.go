@@ -735,9 +735,3 @@ func check(err error) {
 		panic(tryErr{err})
 	}
 }
-func checkf(err error, format string, args ...any) {
-	if err != nil {
-		panic(tryErr{fmt.Errorf(format+": %w", append(args, err)...)})
-	}
-}
-func must[T any](v T, err error) T { check(err); return v }

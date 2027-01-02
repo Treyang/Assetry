@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"log"
@@ -288,7 +287,7 @@ func (a *AppController) renderGlassDropTargetBar(c *ui.Context, dark bool, hits 
 	x, y := (posOr(a.lineScreenW, float32(1440))-NotchDropWidth)/2, float32(14)
 	*hits = append(*hits, LineRect{x, y, NotchDropWidth, NotchDropHeight})
 	fg, sub := glassTextColors(dark)
-	ui.Box(c.Key("glass-drop-bar")).Absolute().Left(x).Top(y).Size(NotchDropWidth, NotchDropHeight).Radius(20).Padding(10).Material(glass.Glass{Native: true}).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).Shadow(0, 8, 22, 0, ui.RGBA(0, 0, 0, 0.22)).Children(func() {
+	styleGlassNative(ui.Box(c.Key("glass-drop-bar")).Absolute().Left(x).Top(y).Size(NotchDropWidth, NotchDropHeight).Padding(10), 20, dark).Shadow(0, 8, 22, 0, ui.RGBA(0, 0, 0, 0.22)).Children(func() {
 		ui.Column(c).Fill().Center().Gap(6).Radius(14).Background(ColorNotchAccent.Alpha(0.10)).Border(1.5, ColorNotchAccent.Alpha(0.85)).BorderStyle(ui.BorderDashed).Children(func() {
 			ui.Text(c, fmt.Sprintf("松开即可保存到「%s」", a.store.LibraryDisplayName())).FontSize(13.5).Bold().TextColor(fg)
 			ui.Text(c, "支持截图、图片、文件、网址和文字").FontSize(11).TextColor(sub)
@@ -301,7 +300,7 @@ func (a *AppController) renderGlassOrganizeToast(c *ui.Context, dark bool, topY 
 	x, y := (posOr(a.lineScreenW, float32(1440))-w)/2, topY+8
 	*hits = append(*hits, LineRect{x, y, w, h})
 	fg, sub := glassTextColors(dark)
-	ui.Column(c.Key("glass-organize")).Absolute().Left(x).Top(y).Size(w, h).Padding(10, 14).Gap(8).Radius(18).Material(glass.Glass{Native: true}).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).Shadow(0, 8, 20, 0, ui.RGBA(0, 0, 0, 0.20)).Children(func() {
+	styleGlassNative(ui.Column(c.Key("glass-organize")).Absolute().Left(x).Top(y).Size(w, h).Padding(10, 14).Gap(8), 18, dark).Shadow(0, 8, 20, 0, ui.RGBA(0, 0, 0, 0.20)).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 			when(item != nil, func() { drawNotchThumb(c, a.bitmaps, *item, 38, 38).Radius(8) })
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
@@ -368,7 +367,7 @@ func (a *AppController) renderGlassOrganizeToast(c *ui.Context, dark bool, topY 
 func (a *AppController) renderGlassIngestBusyCapsule(c *ui.Context, dark bool, topY float32, hits *[]LineRect) {
 	x, y := (posOr(a.lineScreenW, float32(1440))-180)/2, topY+8
 	*hits = append(*hits, LineRect{x, y, 180, 32})
-	ui.Row(c.Key("glass-ingest-busy")).Absolute().Left(x).Top(y).Size(180, 32).Padding(0, 12).Gap(8).AlignItems(ui.Center).Radius(16).Material(glass.Glass{Native: true}).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).Shadow(0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.18)).Children(func() {
+	styleGlassNative(ui.Row(c.Key("glass-ingest-busy")).Absolute().Left(x).Top(y).Size(180, 32).Padding(0, 12).Gap(8).AlignItems(ui.Center), 16, dark).Shadow(0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.18)).Children(func() {
 		a.renderIngestBusyInline(c, dark, "glass-line-ingest")
 	})
 }

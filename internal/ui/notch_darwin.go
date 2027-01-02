@@ -20,9 +20,13 @@ const (
 	kCGWindowListOptionOnScreenOnly, kCGWindowListExcludeDesktopElements                                            = 1 << 0, 1 << 4
 	kCFStringEncodingUTF8, fullScreenSpaceType                                                                      = 0x08000100, 4
 	fullScreenCacheDur, mcCacheDur, darkCacheDur                                                                    = time.Second, 500 * time.Millisecond, time.Second
+	nsDraggingContextOutsideApplication, nsDraggingContextWithinApplication                                         = 0, 1
+	nsDragOperationNone, nsDragOperationCopy                                                                        = 0, 1
+	nsEventTypeLeftMouseDown, nsEventTypeLeftMouseDragged                                                           = 1, 6
 )
 
 type nsPoint struct{ X, Y float64 }
+type nsSize struct{ W, H float64 }
 type nsRect struct{ X, Y, W, H float64 }
 type nsEdgeInsets struct{ Top, Left, Bottom, Right float64 }
 type ttlBoolCache struct {
@@ -40,27 +44,55 @@ func (c *ttlBoolCache) get(dur time.Duration, fn func() bool) bool {
 	}
 	c.mu.Unlock()
 	v := fn()
-	c.mu.Lock()
-	c.at, c.v = time.Now(), v
-	c.mu.Unlock()
+	withLock(&c.mu, func() { c.at, c.v = time.Now(), v })
 	return v
 }
 
 var (
-	cgsOnce, dragPboardOnce             sync.Once
-	cgsMainConnID                       func() int32
-	cgsCopySpaces                       func(int32) uintptr
-	cfStringCreate                      func(uintptr, string, uint32) uintptr
-	cfRelease                           func(uintptr)
-	cgDisplayUUID                       func(uint32) uintptr
-	cfUUIDCreateStr                     func(uintptr, uintptr) uintptr
-	cgWindowListCopy                    func(uint32, uint32) uintptr
-	cgsLoadErr                          error
-	fullScreenCache, mcCache, darkCache ttlBoolCache
-	dragPboardName                      uintptr
+	cgsOnce, dragPboardOnce, lineDragOnce   sync.Once
+	cgsMainConnID                           func() int32
+	cgsCopySpaces                           func(int32) uintptr
+	cfStringCreate                          func(uintptr, string, uint32) uintptr
+	cfRelease                               func(uintptr)
+	cgDisplayUUID                           func(uint32) uintptr
+	cfUUIDCreateStr                         func(uintptr, uintptr) uintptr
+	cgWindowListCopy                        func(uint32, uint32) uintptr
+	cgsLoadErr                              error
+	fullScreenCache, mcCache, darkCache     ttlBoolCache
+	dragPboardName                          uintptr
+	lineDragReady                           bool
+	lineDragSourceClass                     objc.Class
+	lineDragSourcesMu                       sync.Mutex
+	lineDragSources                         = map[objc.ID]func(uint){}
+	msgLineSetDraggingFrame                 func(objc.ID, objc.SEL, nsRect, objc.ID)
+	msgLineLocationInWindow                 func(objc.ID, objc.SEL) nsPoint
+	msgLineConvertPtFromView                func(objc.ID, objc.SEL, nsPoint, objc.ID) nsPoint
+	msgLineImageSize                        func(objc.ID, objc.SEL) nsSize
+	msgLineSetImageSize                     func(objc.ID, objc.SEL, nsSize)
+	msgWinMouseOutside                      func(objc.ID, objc.SEL) nsPoint
+	msgSyntheticDragEvent                   func(objc.ID, objc.SEL, uint64, nsPoint, uint64, float64, int64, objc.ID, int64, int64, float32) objc.ID
+	msgLineRetain, msgLineRelease, msgAutoR objc.SEL
 )
 
 func sel(name string) objc.SEL { return objc.RegisterName(name) }
+func respondsTo(id objc.ID, s objc.SEL) bool {
+	return id != 0 && objc.Send[bool](id, sel("respondsToSelector:"), s)
+}
+func objcShared(clsName, selName string) objc.ID {
+	if cls := objc.GetClass(clsName); cls != 0 {
+		return objc.ID(cls).Send(sel(selName))
+	}
+	return 0
+}
+func withNSWin(w *mygo.Window, fn func(objc.ID)) {
+	when(w != nil && w.NativeHandle() != 0, func() { fn(objc.ID(w.NativeHandle())) })
+}
+func nsScreens() (objc.ID, int) {
+	if screens := objcShared("NSScreen", "screens"); screens != 0 {
+		return screens, objc.Send[int](screens, sel("count"))
+	}
+	return 0, 0
+}
 func regLib(lib uintptr, name string, fn any) bool {
 	addr, err := purego.Dlsym(lib, name)
 	if err != nil || addr == 0 {
@@ -107,11 +139,8 @@ func objcDictGet(dict objc.ID, key string) objc.ID {
 	return dict.Send(sel("objectForKey:"), k)
 }
 func cfObjString(ref uintptr) string {
-	if ref == 0 {
-		return ""
-	}
 	id, s := objc.ID(ref), sel("UTF8String")
-	if !objc.Send[bool](id, sel("respondsToSelector:"), s) {
+	if !respondsTo(id, s) {
 		return ""
 	}
 	ptr := objc.Send[unsafe.Pointer](id, s)
@@ -128,12 +157,8 @@ func cfObjString(ref uintptr) string {
 	return string(out)
 }
 func primaryDisplayUUIDString() string {
-	cls := objc.GetClass("NSScreen")
-	if cgDisplayUUID == nil || cfUUIDCreateStr == nil || cls == 0 {
-		return ""
-	}
-	screens := objc.ID(cls).Send(sel("screens"))
-	if screens == 0 || objc.Send[uintptr](screens, sel("count")) == 0 {
+	screens, count := nsScreens()
+	if cgDisplayUUID == nil || cfUUIDCreateStr == nil || count <= 0 {
 		return ""
 	}
 	num := objcDictGet(screens.Send(sel("objectAtIndex:"), uintptr(0)).Send(sel("deviceDescription")), "NSScreenNumber")
@@ -153,114 +178,103 @@ func primaryDisplayUUIDString() string {
 	return cfObjString(strRef)
 }
 func primaryDisplayIsFullScreenSpace() bool {
-	return fullScreenCache.get(fullScreenCacheDur, primaryDisplayIsFullScreenSpaceCgs)
+	return fullScreenCache.get(fullScreenCacheDur, func() (result bool) {
+		defer func() { recover() }()
+		loadCGS()
+		if cgsLoadErr != nil || cgsMainConnID == nil || cgsCopySpaces == nil || cfStringCreate == nil {
+			return false
+		}
+		spacesRef := cgsCopySpaces(cgsMainConnID())
+		if spacesRef == 0 {
+			return false
+		}
+		defer cfRelease(spacesRef)
+		spaces := objc.ID(spacesRef)
+		count := objc.Send[int](spaces, sel("count"))
+		if count <= 0 {
+			return false
+		}
+		var entry objc.ID
+		if count == 1 {
+			entry = spaces.Send(sel("objectAtIndex:"), uintptr(0))
+		} else if wantUUID := primaryDisplayUUIDString(); wantUUID != "" {
+			for i := 0; i < count; i++ {
+				cand := spaces.Send(sel("objectAtIndex:"), uintptr(i))
+				if ref := objcDictGet(cand, "Display Identifier"); ref != 0 && cfObjString(uintptr(ref)) == wantUUID {
+					entry = cand
+					break
+				}
+			}
+		}
+		typ := objcDictGet(objcDictGet(entry, "Current Space"), "type")
+		return typ != 0 && objc.Send[int](typ, sel("intValue")) == fullScreenSpaceType
+	})
 }
-func primaryDisplayIsFullScreenSpaceCgs() (result bool) {
-	defer func() { recover() }()
-	loadCGS()
-	if cgsLoadErr != nil || cgsMainConnID == nil || cgsCopySpaces == nil || cfStringCreate == nil {
-		return false
-	}
-	spacesRef := cgsCopySpaces(cgsMainConnID())
-	if spacesRef == 0 {
-		return false
-	}
-	defer cfRelease(spacesRef)
-	spaces := objc.ID(spacesRef)
-	count := objc.Send[int](spaces, sel("count"))
-	if count <= 0 {
-		return false
-	}
-	var entry objc.ID
-	if count == 1 {
-		entry = spaces.Send(sel("objectAtIndex:"), uintptr(0))
-	} else if wantUUID := primaryDisplayUUIDString(); wantUUID != "" {
+func missionControlIsOpen() bool {
+	return mcCache.get(mcCacheDur, func() (open bool) {
+		defer func() { recover() }()
+		loadCGS()
+		if cgWindowListCopy == nil || cfRelease == nil || cfStringCreate == nil {
+			return false
+		}
+		listRef := cgWindowListCopy(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements, 0)
+		if listRef == 0 {
+			return false
+		}
+		defer cfRelease(listRef)
+		arr := objc.ID(listRef)
+		count := objc.Send[int](arr, sel("count"))
+		if count <= 0 {
+			return false
+		}
+		kOwner, kLayer, kBounds, kW, kH := cfStringFromGo("kCGWindowOwnerName"), cfStringFromGo("kCGWindowLayer"), cfStringFromGo("kCGWindowBounds"), cfStringFromGo("Width"), cfStringFromGo("Height")
+		if kOwner == 0 || kLayer == 0 || kBounds == 0 || kW == 0 || kH == 0 {
+			return false
+		}
+		defer func() { cfRelease(kOwner); cfRelease(kLayer); cfRelease(kBounds); cfRelease(kW); cfRelease(kH) }()
+		sGet, hasShield, hasBar := sel("objectForKey:"), false, false
 		for i := 0; i < count; i++ {
-			cand := spaces.Send(sel("objectAtIndex:"), uintptr(i))
-			if ref := objcDictGet(cand, "Display Identifier"); ref != 0 && cfObjString(uintptr(ref)) == wantUUID {
-				entry = cand
-				break
+			win := arr.Send(sel("objectAtIndex:"), uintptr(i))
+			if owner := win.Send(sGet, kOwner); owner == 0 || cfObjString(uintptr(owner)) != "WindowManager" {
+				continue
+			}
+			layerObj, boundsObj := win.Send(sGet, kLayer), win.Send(sGet, kBounds)
+			if layerObj == 0 || boundsObj == 0 {
+				continue
+			}
+			layer := objc.Send[int](layerObj, sel("intValue"))
+			if layer != 19 && layer != 14 {
+				continue
+			}
+			wObj, hObj := boundsObj.Send(sGet, kW), boundsObj.Send(sGet, kH)
+			if wObj == 0 || hObj == 0 {
+				continue
+			}
+			w, h := objc.Send[float64](wObj, sel("doubleValue")), objc.Send[float64](hObj, sel("doubleValue"))
+			hasShield = hasShield || (layer == 19 && w >= 400 && h >= 300)
+			hasBar = hasBar || (layer == 14 && w >= 400 && h >= 40)
+			if hasShield && hasBar {
+				return true
 			}
 		}
-	}
-	typ := objcDictGet(objcDictGet(entry, "Current Space"), "type")
-	return typ != 0 && objc.Send[int](typ, sel("intValue")) == fullScreenSpaceType
+		return false
+	})
 }
-func missionControlIsOpen() bool { return mcCache.get(mcCacheDur, missionControlIsOpenCG) }
-func missionControlIsOpenCG() (open bool) {
-	defer func() { recover() }()
-	loadCGS()
-	if cgWindowListCopy == nil || cfRelease == nil || cfStringCreate == nil {
-		return false
-	}
-	listRef := cgWindowListCopy(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements, 0)
-	if listRef == 0 {
-		return false
-	}
-	defer cfRelease(listRef)
-	arr := objc.ID(listRef)
-	count := objc.Send[int](arr, sel("count"))
-	if count <= 0 {
-		return false
-	}
-	kOwner, kLayer, kBounds, kW, kH := cfStringFromGo("kCGWindowOwnerName"), cfStringFromGo("kCGWindowLayer"), cfStringFromGo("kCGWindowBounds"), cfStringFromGo("Width"), cfStringFromGo("Height")
-	if kOwner == 0 || kLayer == 0 || kBounds == 0 || kW == 0 || kH == 0 {
-		return false
-	}
-	defer func() { cfRelease(kOwner); cfRelease(kLayer); cfRelease(kBounds); cfRelease(kW); cfRelease(kH) }()
-	sGet, hasShield, hasBar := sel("objectForKey:"), false, false
-	for i := 0; i < count; i++ {
-		win := arr.Send(sel("objectAtIndex:"), uintptr(i))
-		if owner := win.Send(sGet, kOwner); owner == 0 || cfObjString(uintptr(owner)) != "WindowManager" {
-			continue
-		}
-		layerObj, boundsObj := win.Send(sGet, kLayer), win.Send(sGet, kBounds)
-		if layerObj == 0 || boundsObj == 0 {
-			continue
-		}
-		layer := objc.Send[int](layerObj, sel("intValue"))
-		if layer != 19 && layer != 14 {
-			continue
-		}
-		wObj, hObj := boundsObj.Send(sGet, kW), boundsObj.Send(sGet, kH)
-		if wObj == 0 || hObj == 0 {
-			continue
-		}
-		w, h := objc.Send[float64](wObj, sel("doubleValue")), objc.Send[float64](hObj, sel("doubleValue"))
-		hasShield = hasShield || (layer == 19 && w >= 400 && h >= 300)
-		hasBar = hasBar || (layer == 14 && w >= 400 && h >= 40)
-		if hasShield && hasBar {
-			return true
-		}
-	}
-	return false
-}
-func systemIsDarkAppearance() bool { return darkCache.get(darkCacheDur, querySystemDarkAppearance) }
-func querySystemDarkAppearance() (dark bool) {
-	defer func() { recover() }()
-	appCls := objc.GetClass("NSApplication")
-	if appCls == 0 {
-		return false
-	}
-	if app := objc.ID(appCls).Send(sel("sharedApplication")); app != 0 {
-		if eff := app.Send(sel("effectiveAppearance")); eff != 0 {
-			if name := eff.Send(sel("name")); name != 0 {
-				return strings.Contains(strings.ToLower(cfObjString(uintptr(name))), "dark")
+func systemIsDarkAppearance() bool {
+	return darkCache.get(darkCacheDur, func() (dark bool) {
+		defer func() { recover() }()
+		if app := objcShared("NSApplication", "sharedApplication"); app != 0 {
+			if eff := app.Send(sel("effectiveAppearance")); eff != 0 {
+				if name := eff.Send(sel("name")); name != 0 {
+					return strings.Contains(strings.ToLower(cfObjString(uintptr(name))), "dark")
+				}
 			}
 		}
-	}
-	return false
+		return false
+	})
 }
 func findScreenMetrics(match func(f nsRect, toTL func(nsRect) LineRect) bool) (metrics ScreenMetrics, primaryH float64, ok bool) {
-	scrCls := objc.GetClass("NSScreen")
-	if scrCls == 0 {
-		return ScreenMetrics{}, 0, false
-	}
-	screens := objc.ID(scrCls).Send(sel("screens"))
-	if screens == 0 {
-		return ScreenMetrics{}, 0, false
-	}
-	count := objc.Send[int](screens, sel("count"))
+	screens, count := nsScreens()
 	if count <= 0 {
 		return ScreenMetrics{}, 0, false
 	}
@@ -284,7 +298,7 @@ func findScreenMetrics(match func(f nsRect, toTL func(nsRect) LineRect) bool) (m
 	barH := float32((targetFrame.Y + targetFrame.H) - (visible.Y + visible.H))
 	if barH < 1 {
 		barH = 25
-		if sSafe := sel("safeAreaInsets"); objc.Send[bool](target, sel("respondsToSelector:"), sSafe) {
+		if sSafe := sel("safeAreaInsets"); respondsTo(target, sSafe) {
 			barH = max(barH, float32(objc.Send[nsEdgeInsets](target, sSafe).Top))
 		}
 	}
@@ -292,9 +306,7 @@ func findScreenMetrics(match func(f nsRect, toTL func(nsRect) LineRect) bool) (m
 	return ScreenMetrics{Bounds: boundsTL, VisibleFrame: visibleTL, MenuBar: menuBarTL, Notch: screenNotchRect(target, targetFrame, menuBarTL)}, primaryH, true
 }
 func queryPointerAndDisplay() (mouseX, mouseY float32, buttons uint64, dragCount int64, metrics ScreenMetrics, ok bool) {
-	defer func() {
-		when(recover() != nil, func() { ok = false })
-	}()
+	defer func() { when(recover() != nil, func() { ok = false }) }()
 	evCls := objc.GetClass("NSEvent")
 	if evCls == 0 {
 		return 0, 0, 0, 0, ScreenMetrics{}, false
@@ -319,15 +331,13 @@ func queryPointerAndDisplay() (mouseX, mouseY float32, buttons uint64, dragCount
 	return float32(pt.X), float32(primaryH - pt.Y), buttons, dragCount, metrics, true
 }
 func screenMetricsContainingPoint(x, y float32) (metrics ScreenMetrics, ok bool) {
-	defer func() {
-		when(recover() != nil, func() { ok = false })
-	}()
+	defer func() { when(recover() != nil, func() { ok = false }) }()
 	metrics, _, ok = findScreenMetrics(func(f nsRect, toTL func(nsRect) LineRect) bool { return toTL(f).Contains(x, y) })
 	return metrics, ok
 }
 func screenNotchRect(screen objc.ID, frame nsRect, menuBar LineRect) *LineRect {
 	sL, sR := sel("auxiliaryTopLeftArea"), sel("auxiliaryTopRightArea")
-	if !objc.Send[bool](screen, sel("respondsToSelector:"), sL) || !objc.Send[bool](screen, sel("respondsToSelector:"), sR) {
+	if !respondsTo(screen, sL) || !respondsTo(screen, sR) {
 		return nil
 	}
 	left, right := objc.Send[nsRect](screen, sL), objc.Send[nsRect](screen, sR)
@@ -335,30 +345,23 @@ func screenNotchRect(screen objc.ID, frame nsRect, menuBar LineRect) *LineRect {
 		return nil
 	}
 	when(math.Abs(left.X-frame.X) > 1, func() { left.X += frame.X; right.X += frame.X })
-	gapLeft, gapRight := left.X+left.W, right.X
-	if gapRight <= gapLeft {
-		return nil
+	if gapLeft, gapRight := left.X+left.W, right.X; gapRight > gapLeft {
+		r := LineRect{X: float32(gapLeft), Y: menuBar.Y, W: float32(gapRight - gapLeft), H: menuBar.H}
+		return &r
 	}
-	r := LineRect{X: float32(gapLeft), Y: menuBar.Y, W: float32(gapRight - gapLeft), H: menuBar.H}
-	return &r
+	return nil
 }
 func applyNoFullScreenBehavior(w *mygo.Window) {
-	if w == nil || w.NativeHandle() == 0 {
-		return
-	}
-	nsWin := objc.ID(w.NativeHandle())
-	beh := (objc.Send[uintptr](nsWin, sel("collectionBehavior")) | nsCollectionCanJoinAllSpaces | nsCollectionStationary | nsCollectionIgnoresCycle) &^ nsCollectionFullScreenAuxiliary
-	nsWin.Send(sel("setCollectionBehavior:"), beh)
+	withNSWin(w, func(nsWin objc.ID) {
+		beh := (objc.Send[uintptr](nsWin, sel("collectionBehavior")) | nsCollectionCanJoinAllSpaces | nsCollectionStationary | nsCollectionIgnoresCycle) &^ nsCollectionFullScreenAuxiliary
+		nsWin.Send(sel("setCollectionBehavior:"), beh)
+	})
 }
 func applyMiniWindowBehavior(w *mygo.Window) { applyNoFullScreenBehavior(w) }
 func notchReduceMotion() (reduced bool) {
 	defer func() { recover() }()
-	if cls := objc.GetClass("NSWorkspace"); cls != 0 {
-		if ws := objc.ID(cls).Send(sel("sharedWorkspace")); ws != 0 {
-			if s := sel("accessibilityDisplayShouldReduceMotion"); objc.Send[bool](ws, sel("respondsToSelector:"), s) {
-				return objc.Send[bool](ws, s)
-			}
-		}
+	if ws, s := objcShared("NSWorkspace", "sharedWorkspace"), sel("accessibilityDisplayShouldReduceMotion"); respondsTo(ws, s) {
+		return objc.Send[bool](ws, s)
 	}
 	return false
 }
@@ -366,76 +369,41 @@ func applyNotchWindowTopmost(w *mygo.Window, bounds mygo.Rectangle) {
 	applyOverlayWindowLevel(w, nsFloatingWindowLevel, bounds)
 }
 func applyOverlayWindowLevel(w *mygo.Window, level int, bounds mygo.Rectangle) {
-	if w == nil || w.NativeHandle() == 0 {
-		return
-	}
-	nsWin := objc.ID(w.NativeHandle())
-	nsWin.Send(sel("setStyleMask:"), uintptr(nsWindowStyleMaskNonactivatingPanel))
-	nsWin.Send(sel("setLevel:"), uintptr(level))
-	nsWin.Send(sel("setHasShadow:"), false)
-	nsWin.Send(sel("setOpaque:"), false)
-	nsWin.Send(sel("setHidesOnDeactivate:"), false)
-	if colorCls := objc.GetClass("NSColor"); colorCls != 0 {
-		if clear := objc.ID(colorCls).Send(sel("clearColor")); clear != 0 {
+	withNSWin(w, func(nsWin objc.ID) {
+		nsWin.Send(sel("setStyleMask:"), uintptr(nsWindowStyleMaskNonactivatingPanel))
+		nsWin.Send(sel("setLevel:"), uintptr(level))
+		nsWin.Send(sel("setHasShadow:"), false)
+		nsWin.Send(sel("setOpaque:"), false)
+		nsWin.Send(sel("setHidesOnDeactivate:"), false)
+		if clear := objcShared("NSColor", "clearColor"); clear != 0 {
 			nsWin.Send(sel("setBackgroundColor:"), clear)
 		}
-	}
-	applyNoFullScreenBehavior(w)
-	w.SetBounds(bounds)
+		applyNoFullScreenBehavior(w)
+		w.SetBounds(bounds)
+	})
 }
 func orderFrontNonActivatingKey(w *mygo.Window) {
-	if w == nil || w.NativeHandle() == 0 {
-		return
-	}
-	nsWin := objc.ID(w.NativeHandle())
-	if s := sel("setBecomesKeyOnlyIfNeeded:"); objc.Send[bool](nsWin, sel("respondsToSelector:"), s) {
-		nsWin.Send(s, false)
-	}
-	nsWin.Send(sel("makeKeyAndOrderFront:"), uintptr(0))
+	withNSWin(w, func(nsWin objc.ID) {
+		if s := sel("setBecomesKeyOnlyIfNeeded:"); respondsTo(nsWin, s) {
+			nsWin.Send(s, false)
+		}
+		nsWin.Send(sel("makeKeyAndOrderFront:"), uintptr(0))
+	})
 }
 func orderFrontClothesline(w *mygo.Window) {
-	when(w != nil && w.NativeHandle() != 0, func() { objc.ID(w.NativeHandle()).Send(sel("orderFrontRegardless")) })
+	withNSWin(w, func(nsWin objc.ID) { nsWin.Send(sel("orderFrontRegardless")) })
 }
 func primaryDisplayHasPhysicalNotch() (hasNotch bool) {
 	defer func() { recover() }()
-	if cls := objc.GetClass("NSScreen"); cls != 0 {
-		if screens := objc.ID(cls).Send(sel("screens")); screens != 0 && objc.Send[uintptr](screens, sel("count")) > 0 {
-			sc := screens.Send(sel("objectAtIndex:"), uintptr(0))
-			if s := sel("safeAreaInsets"); sc != 0 && objc.Send[bool](sc, sel("respondsToSelector:"), s) {
-				return objc.Send[nsEdgeInsets](sc, s).Top > 0
-			}
+	if screens, count := nsScreens(); count > 0 {
+		sc := screens.Send(sel("objectAtIndex:"), uintptr(0))
+		if s := sel("safeAreaInsets"); respondsTo(sc, s) {
+			return objc.Send[nsEdgeInsets](sc, s).Top > 0
 		}
 	}
 	d := mygo.Screen.PrimaryDisplay()
 	return d.Bounds.Width > 0 && d.WorkArea.Y-d.Bounds.Y > 30
 }
-
-const (
-	nsDraggingContextOutsideApplication, nsDraggingContextWithinApplication = 0, 1
-	nsDragOperationNone, nsDragOperationCopy                                = 0, 1
-	nsEventTypeLeftMouseDown, nsEventTypeLeftMouseDragged                   = 1, 6
-)
-
-type nsSize struct{ W, H float64 }
-
-var (
-	lineDragOnce             sync.Once
-	lineDragReady            bool
-	lineDragSourceClass      objc.Class
-	lineDragSourcesMu        sync.Mutex
-	lineDragSources          = map[objc.ID]func(uint){}
-	msgLineSetDraggingFrame  func(objc.ID, objc.SEL, nsRect, objc.ID)
-	msgLineLocationInWindow  func(objc.ID, objc.SEL) nsPoint
-	msgLineConvertPtFromView func(objc.ID, objc.SEL, nsPoint, objc.ID) nsPoint
-	msgLineImageSize         func(objc.ID, objc.SEL) nsSize
-	msgLineSetImageSize      func(objc.ID, objc.SEL, nsSize)
-	msgWinMouseOutside       func(objc.ID, objc.SEL) nsPoint
-	msgSyntheticDragEvent    func(objc.ID, objc.SEL, uint64, nsPoint, uint64, float64, int64, objc.ID, int64, int64, float32) objc.ID
-	msgLineRetain            objc.SEL
-	msgLineRelease           objc.SEL
-	msgLineAutorelease       objc.SEL
-)
-
 func initLineDragRuntime() {
 	lineDragOnce.Do(func() {
 		libObjc, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_NOW)
@@ -446,29 +414,23 @@ func initLineDragRuntime() {
 		if err != nil || msgSend == 0 {
 			return
 		}
-		purego.RegisterFunc(&msgLineSetDraggingFrame, msgSend)
-		purego.RegisterFunc(&msgLineLocationInWindow, msgSend)
-		purego.RegisterFunc(&msgLineConvertPtFromView, msgSend)
-		purego.RegisterFunc(&msgLineImageSize, msgSend)
-		purego.RegisterFunc(&msgLineSetImageSize, msgSend)
-		purego.RegisterFunc(&msgWinMouseOutside, msgSend)
-		purego.RegisterFunc(&msgSyntheticDragEvent, msgSend)
-		msgLineRetain, msgLineRelease, msgLineAutorelease = sel("retain"), sel("release"), sel("autorelease")
+		for _, fn := range []any{&msgLineSetDraggingFrame, &msgLineLocationInWindow, &msgLineConvertPtFromView, &msgLineImageSize, &msgLineSetImageSize, &msgWinMouseOutside, &msgSyntheticDragEvent} {
+			purego.RegisterFunc(fn, msgSend)
+		}
+		msgLineRetain, msgLineRelease, msgAutoR = sel("retain"), sel("release"), sel("autorelease")
 		superCls := objc.GetClass("NSObject")
 		if superCls == 0 {
 			return
 		}
 		var protos []*objc.Protocol
-		if p := objc.GetProtocol("NSDraggingSource"); p != nil {
-			protos = append(protos, p)
-		}
+		when(objc.GetProtocol("NSDraggingSource") != nil, func() { protos = append(protos, objc.GetProtocol("NSDraggingSource")) })
 		cls, err := objc.RegisterClass("AssetryLineDragSource", superCls, protos, nil, []objc.MethodDef{
 			{Cmd: sel("draggingSession:sourceOperationMaskForDraggingContext:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID, ctx int) uint {
 				return pick[uint](ctx == nsDraggingContextOutsideApplication || ctx == nsDraggingContextWithinApplication, nsDragOperationCopy, nsDragOperationNone)
 			}},
 			{Cmd: sel("draggingSession:endedAtPoint:operation:"), Fn: func(self objc.ID, _ objc.SEL, _ objc.ID, _ nsPoint, op uint) {
 				cb := lockGet(&lineDragSourcesMu, func() func(uint) { fn := lineDragSources[self]; delete(lineDragSources, self); return fn })
-				self.Send(msgLineAutorelease)
+				self.Send(msgAutoR)
 				when(cb != nil, func() { cb(op) })
 			}},
 		})
@@ -484,31 +446,12 @@ func beginTendederoDragActive() bool {
 	return lockGet(&lineDragSourcesMu, func() bool { return len(lineDragSources) > 0 })
 }
 func beginTendederoFileDrag(w *mygo.Window, filePath, previewImgPath string, cardW, cardH float32, onEnd func(uint)) bool {
-	if filePath == "" {
-		return false
-	}
-	return beginNativeFilesDrag(w, []string{filePath}, previewImgPath, cardW, cardH, onEnd)
+	return filePath != "" && beginNativeFilesDrag(w, []string{filePath}, previewImgPath, cardW, cardH, onEnd)
 }
 func beginNativeFilesDrag(w *mygo.Window, filePaths []string, previewImgPath string, cardW, cardH float32, onEnd func(uint)) (started bool) {
-	defer func() {
-		when(recover() != nil, func() { started = false })
-	}()
-	if w == nil || len(filePaths) == 0 {
-		return false
-	}
-	validPaths := make([]string, 0, len(filePaths))
-	seen := make(map[string]struct{}, len(filePaths))
-	for _, p := range filePaths {
-		if p == "" {
-			continue
-		}
-		if _, dup := seen[p]; dup {
-			continue
-		}
-		seen[p] = struct{}{}
-		validPaths = append(validPaths, p)
-	}
-	if len(validPaths) == 0 {
+	defer func() { when(recover() != nil, func() { started = false }) }()
+	validPaths := dedupeStrings(filePaths, func(s string) string { return s })
+	if w == nil || len(validPaths) == 0 {
 		return false
 	}
 	initLineDragRuntime()
@@ -517,39 +460,27 @@ func beginNativeFilesDrag(w *mygo.Window, filePaths []string, previewImgPath str
 	}
 	win := objc.ID(w.NativeHandle())
 	view := win.Send(sel("contentView"))
-	appCls, evCls, urlCls, dragItemCls, arrCls := objc.GetClass("NSApplication"), objc.GetClass("NSEvent"), objc.GetClass("NSURL"), objc.GetClass("NSDraggingItem"), objc.GetClass("NSMutableArray")
-	if view == 0 || appCls == 0 || urlCls == 0 || dragItemCls == 0 || arrCls == 0 {
+	evCls, urlCls, dragItemCls, arrCls := objc.GetClass("NSEvent"), objc.GetClass("NSURL"), objc.GetClass("NSDraggingItem"), objc.GetClass("NSMutableArray")
+	nsApp := objcShared("NSApplication", "sharedApplication")
+	if view == 0 || nsApp == 0 || urlCls == 0 || dragItemCls == 0 || arrCls == 0 {
 		return false
 	}
-	nsApp := objc.ID(appCls).Send(sel("sharedApplication"))
-	if nsApp == 0 {
-		return false
-	}
-	ev := nsApp.Send(sel("currentEvent"))
-	evType := 0
+	ev, evType := nsApp.Send(sel("currentEvent")), 0
 	when(ev != 0, func() { evType = objc.Send[int](ev, sel("type")) })
 	if ev == 0 || (evType != nsEventTypeLeftMouseDown && evType != nsEventTypeLeftMouseDragged) {
-		if evCls == 0 {
+		if evCls == 0 || objc.Send[uint64](objc.ID(evCls), sel("pressedMouseButtons"))&1 == 0 {
 			return false
 		}
-		if buttons := objc.Send[uint64](objc.ID(evCls), sel("pressedMouseButtons")); buttons&1 == 0 {
-			return false
-		}
-		pt := msgWinMouseOutside(win, sel("mouseLocationOutsideOfEventStream"))
-		winNum := objc.Send[int64](win, sel("windowNumber"))
-		ev = msgSyntheticDragEvent(objc.ID(evCls), sel("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"), uint64(nsEventTypeLeftMouseDragged), pt, 0, 0, winNum, 0, 0, 1, 1.0)
-		if ev == 0 {
+		pt, winNum := msgWinMouseOutside(win, sel("mouseLocationOutsideOfEventStream")), objc.Send[int64](win, sel("windowNumber"))
+		if ev = msgSyntheticDragEvent(objc.ID(evCls), sel("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"), uint64(nsEventTypeLeftMouseDragged), pt, 0, 0, winNum, 0, 0, 1, 1.0); ev == 0 {
 			return false
 		}
 	}
-	dw, dh := float64(posOr(cardW, float32(140))), float64(posOr(cardH, float32(100)))
-	var nsImg objc.ID
-	ownsImg := false
-	firstPath := validPaths[0]
-	if cfFirst := cfStringFromGo(firstPath); cfFirst != 0 {
+	dw, dh, nsImg, ownsImg := float64(posOr(cardW, float32(140))), float64(posOr(cardH, float32(100))), objc.ID(0), false
+	if cfFirst := cfStringFromGo(validPaths[0]); cfFirst != 0 {
 		defer cfRelease(cfFirst)
 		if imgCls := objc.GetClass("NSImage"); imgCls != 0 {
-			if cfImg := cfStringFromGo(firstNonEmpty(previewImgPath, firstPath)); cfImg != 0 {
+			if cfImg := cfStringFromGo(firstNonEmpty(previewImgPath, validPaths[0])); cfImg != 0 {
 				nsImg = objc.ID(imgCls).Send(sel("alloc")).Send(sel("initWithContentsOfFile:"), cfImg)
 				cfRelease(cfImg)
 			}
@@ -561,12 +492,10 @@ func beginNativeFilesDrag(w *mygo.Window, filePaths []string, previewImgPath str
 					}
 				}
 				msgLineSetImageSize(nsImg, sel("setSize:"), nsSize{dw, dh})
-			} else if wsCls := objc.GetClass("NSWorkspace"); wsCls != 0 {
-				if ws := objc.ID(wsCls).Send(sel("sharedWorkspace")); ws != 0 {
-					if icon := ws.Send(sel("iconForFile:"), cfFirst); icon != 0 {
-						nsImg, dw, dh = icon, 64, 64
-						msgLineSetImageSize(nsImg, sel("setSize:"), nsSize{dw, dh})
-					}
+			} else if ws := objcShared("NSWorkspace", "sharedWorkspace"); ws != 0 {
+				if icon := ws.Send(sel("iconForFile:"), cfFirst); icon != 0 {
+					nsImg, dw, dh = icon, 64, 64
+					msgLineSetImageSize(nsImg, sel("setSize:"), nsSize{dw, dh})
 				}
 			}
 		}

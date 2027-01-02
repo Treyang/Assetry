@@ -385,16 +385,9 @@ func collectionPlatformsFromDTO(in []facade.CollectionPlatformDTO) []CollectionP
 		return CollectionPlatformPref{ID: it.ID, Label: it.Label, Hosts: append([]string(nil), it.Hosts...), BookmarkURL: it.BookmarkURL, Enabled: it.Enabled, Builtin: it.Builtin}
 	})
 }
-func defaultScreenshotCleanupRules() []ScreenshotCleanupRulePref {
-	return []ScreenshotCleanupRulePref{
-		{ID: "preset-3m", Label: "1 季度前", Value: 3, Unit: "month"},
-		{ID: "preset-6m", Label: "6 个月前", Value: 6, Unit: "month"},
-		{ID: "preset-12m", Label: "1 年前", Value: 12, Unit: "month"},
-	}
-}
 func normalizeScreenshotCleanupRules(in *[]ScreenshotCleanupRulePref) *[]ScreenshotCleanupRulePref {
 	if in == nil {
-		d := defaultScreenshotCleanupRules()
+		d := []ScreenshotCleanupRulePref{{ID: "preset-3m", Label: "1 季度前", Value: 3, Unit: "month"}, {ID: "preset-6m", Label: "6 个月前", Value: 6, Unit: "month"}, {ID: "preset-12m", Label: "1 年前", Value: 12, Unit: "month"}}
 		return &d
 	}
 	out := make([]ScreenshotCleanupRulePref, 0, len(*in))
@@ -626,10 +619,12 @@ func NormalizeAccelerator(raw string) (string, error) {
 		return "", errors.New("全局快捷键至少需包含 ⌘ / ⌃ / ⌥ 修饰键之一，避免影响正常输入")
 	}
 	var mods []string
-	when(hasCmd, func() { mods = append(mods, "CmdOrCtrl") })
-	when(hasCtrl, func() { mods = append(mods, "Ctrl") })
-	when(hasAlt, func() { mods = append(mods, "Alt") })
-	when(hasShift, func() { mods = append(mods, "Shift") })
+	for _, m := range []struct {
+		on bool
+		s  string
+	}{{hasCmd, "CmdOrCtrl"}, {hasCtrl, "Ctrl"}, {hasAlt, "Alt"}, {hasShift, "Shift"}} {
+		when(m.on, func() { mods = append(mods, m.s) })
+	}
 	return strings.Join(append(mods, key), "+"), nil
 }
 func normalizeHotkeyKey(token string) (string, bool) {
@@ -709,14 +704,14 @@ func (a *AppController) hotkeyBackend() hotkeyRegistrar {
 func (a *AppController) loginBackend() loginItemBackend {
 	return pick[loginItemBackend](a.loginItemOverride != nil, a.loginItemOverride, pick[loginItemBackend](a.hotkeysWiringEnabled, mygoLoginItemBackend{}, nil))
 }
-func hotkeySpecsFor(h HotkeysPrefs) []struct {
+
+type hotkeySpec struct {
 	action, label string
 	b             HotkeyBinding
-} {
-	return []struct {
-		action, label string
-		b             HotkeyBinding
-	}{{HotkeyActionQuickSearch, "迷你快搜", h.QuickSearch}, {HotkeyActionQuickNote, "快速记录", h.QuickNote}, {HotkeyActionToggleNotch, "展开 / 收起顶部挂线", h.ToggleNotch}}
+}
+
+func hotkeySpecsFor(h HotkeysPrefs) []hotkeySpec {
+	return []hotkeySpec{{HotkeyActionQuickSearch, "迷你快搜", h.QuickSearch}, {HotkeyActionQuickNote, "快速记录", h.QuickNote}, {HotkeyActionToggleNotch, "展开 / 收起顶部挂线", h.ToggleNotch}}
 }
 func (a *AppController) syncGlobalHotkeysFromPrefs() {
 	a.ensurePrefs()
@@ -828,14 +823,16 @@ func (a *AppController) facadeGetDesktopIntegrationStatus() facade.DesktopIntegr
 }
 func (a *AppController) facadeSetOpenAtLogin(enabled bool) (facade.DesktopIntegrationStatusDTO, error) {
 	lb := a.loginBackend()
-	if lb == nil {
-		return a.facadeGetDesktopIntegrationStatus(), errors.New("当前运行环境不支持开机登录项管理")
+	var err error
+	switch {
+	case lb == nil:
+		err = errors.New("当前运行环境不支持开机登录项管理")
+	case !lb.IsPackaged():
+		err = errors.New("需从 AsseTry.app 启动后才能注册为 macOS 登录项")
+	default:
+		if e := lb.SetOpenAtLogin(enabled); e != nil {
+			err = fmt.Errorf("更新开机自动启动失败：%w", e)
+		}
 	}
-	if !lb.IsPackaged() {
-		return a.facadeGetDesktopIntegrationStatus(), errors.New("需从 AsseTry.app 启动后才能注册为 macOS 登录项")
-	}
-	if err := lb.SetOpenAtLogin(enabled); err != nil {
-		return a.facadeGetDesktopIntegrationStatus(), fmt.Errorf("更新开机自动启动失败：%w", err)
-	}
-	return a.facadeGetDesktopIntegrationStatus(), nil
+	return a.facadeGetDesktopIntegrationStatus(), err
 }

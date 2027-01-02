@@ -403,18 +403,21 @@ func (s *LibraryStore) RemoveItemRelation(fromUID, toUID string, kind model.Rela
 	_, err = s.db.Execute(ctx, `DELETE FROM item_relations WHERE from_uid = ? AND to_uid = ? AND kind = ?`, normFrom, normTo, string(kind))
 	return err
 }
-func (s *LibraryStore) queryRelationsBy(ctx context.Context, col, uid, errPrefix string) ([]model.ItemRelation, error) {
-	rows, err := s.db.Query(ctx, `SELECT from_uid, to_uid, kind, created_at FROM item_relations WHERE `+col+` = ? ORDER BY created_at DESC`, uid)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", errPrefix, err)
-	}
+func scanItemRelations(rows sqlite.Rows) []model.ItemRelation {
 	out := make([]model.ItemRelation, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		if len(r) >= 4 {
 			out = append(out, model.ItemRelation{FromUID: asString(r[0]), ToUID: asString(r[1]), Kind: model.RelationKind(asString(r[2])), CreatedAt: time.UnixMilli(asInt64(r[3]))})
 		}
 	}
-	return out, nil
+	return out
+}
+func (s *LibraryStore) queryRelationsBy(ctx context.Context, col, uid, errPrefix string) ([]model.ItemRelation, error) {
+	rows, err := s.db.Query(ctx, `SELECT from_uid, to_uid, kind, created_at FROM item_relations WHERE `+col+` = ? ORDER BY created_at DESC`, uid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", errPrefix, err)
+	}
+	return scanItemRelations(rows), nil
 }
 func (s *LibraryStore) RelationsForUID(uid string) (sources, derived []model.ItemRelation, err error) {
 	if s.db == nil {

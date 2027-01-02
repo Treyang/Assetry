@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/egoist/mygo/plugins/sqlite"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,17 +39,11 @@ type (
 )
 
 func timeoutOr(d, def time.Duration) time.Duration { return pick(d > 0, d, def) }
-func sqliteCountInt(rows sqlite.Rows) int {
-	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
-		return 0
+func ensureDeadline(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
 	}
-	switch n := rows.Values[0][0].(type) {
-	case int64:
-		return int(n)
-	case float64:
-		return int(n)
-	}
-	return 0
+	return context.WithTimeout(ctx, d)
 }
 func (s *LibraryStore) checkThumbQueueWritable(action string) (err error) {
 	defer catchErr(&err)
@@ -70,17 +63,17 @@ func (s *LibraryStore) queryCountNotify(label, sql string, args ...any) int {
 		s.notifyMain(model.NoticeError, fmt.Sprintf("读取%s队列数量失败：%v", label, err))
 		return 0
 	}
-	return sqliteCountInt(rows)
+	if len(rows.Values) == 0 {
+		return 0
+	}
+	return int(rowInt(rows.Values[0], 0))
 }
 func (s *LibraryStore) runHelper(ctx context.Context, client ocrhelper.OCRClient, timeout time.Duration, req ocrhelper.OCRRequest) (ocrhelper.OCRHelperResult, error) {
 	if client == nil {
 		client = ocrhelper.SwiftOCRHelperClient{}
 	}
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
+	ctx, cancel := ensureDeadline(ctx, timeout)
+	defer cancel()
 	return client.Run(ctx, req)
 }
 func normalizeOCRCode(code string) string {
@@ -516,11 +509,8 @@ func (s *LibraryStore) RunThumbJob(ctx context.Context, job ThumbJob) (res ocrhe
 	checkf(os.MkdirAll(filepath.Dir(job.OutPath), 0o755), "创建缩略图输出目录失败")
 	timeout := timeoutOr(s.thumbTimeout, thumbHelperDefaultTimeout)
 	if posterURL := trim(job.PosterURL); posterURL != "" {
-		if _, ok := ctx.Deadline(); !ok {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, timeout)
-			defer cancel()
-		}
+		ctx, cancel := ensureDeadline(ctx, timeout)
+		defer cancel()
 		_, ok := model.ParseHTTPURL(posterURL)
 		guardf(!ok, "封面图地址不合法（必须是 http/https）：%s", posterURL)
 		guardf(s.posterFetcher == nil, "未配置封面图下载器，无法拉取视频帖封面（条目 %s）", job.ItemID)

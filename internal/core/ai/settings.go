@@ -220,108 +220,53 @@ func baseURLPath(normalized string) (host, path string) {
 	}
 	return "", ""
 }
-func buildAnthropicEndpointURLs(baseURL, suffix string) ([]string, error) {
-	n, err := ValidateAIBaseURL(baseURL)
+func candidateEndpointURLs(baseURL, suffix string, strip []string, ollamaTags bool) ([]string, error) {
+	clean, err := ValidateAIBaseURL(baseURL)
 	if err != nil {
 		return nil, err
 	}
-	clean := strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(n, "/chat/completions"), "/models"), "/")
-	if suffix == "/models" {
-		clean = strings.TrimRight(strings.TrimSuffix(clean, "/messages"), "/")
+	for _, s := range strip {
+		clean = strings.TrimRight(strings.TrimSuffix(clean, s), "/")
 	}
-	if strings.HasSuffix(clean, suffix) {
-		return []string{clean}, nil
-	}
-	_, path := baseURLPath(clean)
-	var out []string
-	if path == "" {
-		out = appendUniqueURL(out, clean+"/v1"+suffix)
-		out = appendUniqueURL(out, clean+suffix)
-		return out, nil
-	}
-	if strings.HasSuffix(strings.ToLower(path), "/v1") {
-		return []string{clean + suffix}, nil
-	}
-	out = appendUniqueURL(out, clean+suffix)
-	out = appendUniqueURL(out, clean+"/v1"+suffix)
-	return out, nil
-}
-func candidateModelsURLs(baseURL string) ([]string, error) {
-	n, err := ValidateAIBaseURL(baseURL)
-	if err != nil {
-		return nil, err
-	}
-	clean := strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(n, "/chat/completions"), "/messages"), "/")
 	host, path := baseURLPath(clean)
-	lowerPath := strings.ToLower(path)
-	if strings.HasSuffix(lowerPath, "/models") || strings.HasSuffix(lowerPath, "/api/tags") {
+	lp := strings.ToLower(path)
+	if strings.HasSuffix(lp, suffix) || (ollamaTags && strings.HasSuffix(lp, "/api/tags")) {
 		return []string{clean}, nil
 	}
-	loopback := isAILoopbackHost(host)
 	var out []string
 	switch {
 	case path == "":
-		out = appendUniqueURL(out, clean+"/v1/models")
-		out = appendUniqueURL(out, clean+"/models")
-		if loopback {
+		out = appendUniqueURL(appendUniqueURL(out, clean+"/v1"+suffix), clean+suffix)
+		if ollamaTags && isAILoopbackHost(host) {
 			out = appendUniqueURL(out, clean+"/api/tags")
 		}
-	case strings.HasSuffix(lowerPath, "/v1"):
-		out = appendUniqueURL(out, clean+"/models")
-		if loopback {
-			origin := strings.TrimRight(clean[:len(clean)-len("/v1")], "/")
-			if origin != "" {
+	case strings.HasSuffix(lp, "/v1"):
+		out = appendUniqueURL(out, clean+suffix)
+		if ollamaTags && isAILoopbackHost(host) {
+			if origin := strings.TrimRight(clean[:len(clean)-len("/v1")], "/"); origin != "" {
 				out = appendUniqueURL(out, origin+"/api/tags")
 			}
 		}
 	default:
-		out = appendUniqueURL(out, clean+"/models")
-		out = appendUniqueURL(out, clean+"/v1/models")
+		out = appendUniqueURL(appendUniqueURL(out, clean+suffix), clean+"/v1"+suffix)
 	}
 	return out, nil
+}
+func buildAnthropicEndpointURLs(baseURL, suffix string) ([]string, error) {
+	strip := []string{"/chat/completions", "/models"}
+	if suffix == "/models" {
+		strip = append(strip, "/messages")
+	}
+	return candidateEndpointURLs(baseURL, suffix, strip, false)
+}
+func candidateModelsURLs(baseURL string) ([]string, error) {
+	return candidateEndpointURLs(baseURL, "/models", []string{"/chat/completions", "/messages"}, true)
 }
 func candidateChatURLs(baseURL string) ([]string, error) {
-	primary, err := BuildChatCompletionsURL(baseURL)
-	if err != nil {
-		return nil, err
-	}
-	n, _ := ValidateAIBaseURL(baseURL)
-	_, path := baseURLPath(n)
-	lowerPath := strings.ToLower(path)
-	if strings.HasSuffix(lowerPath, "/chat/completions") || strings.HasSuffix(lowerPath, "/v1") {
-		return []string{primary}, nil
-	}
-	var out []string
-	if path == "" {
-		out = appendUniqueURL(out, n+"/v1/chat/completions")
-		out = appendUniqueURL(out, primary)
-		return out, nil
-	}
-	out = appendUniqueURL(out, primary)
-	out = appendUniqueURL(out, n+"/v1/chat/completions")
-	return out, nil
+	return candidateEndpointURLs(baseURL, "/chat/completions", nil, false)
 }
 func candidateEmbeddingsURLs(baseURL string) ([]string, error) {
-	primary, err := BuildEmbeddingsURL(baseURL)
-	if err != nil {
-		return nil, err
-	}
-	n, _ := ValidateAIBaseURL(baseURL)
-	clean := strings.TrimRight(strings.TrimSuffix(n, "/chat/completions"), "/")
-	_, path := baseURLPath(clean)
-	lowerPath := strings.ToLower(path)
-	if strings.HasSuffix(lowerPath, "/embeddings") || strings.HasSuffix(lowerPath, "/v1") {
-		return []string{primary}, nil
-	}
-	var out []string
-	if path == "" {
-		out = appendUniqueURL(out, clean+"/v1/embeddings")
-		out = appendUniqueURL(out, primary)
-		return out, nil
-	}
-	out = appendUniqueURL(out, primary)
-	out = appendUniqueURL(out, clean+"/v1/embeddings")
-	return out, nil
+	return candidateEndpointURLs(baseURL, "/embeddings", []string{"/chat/completions"}, false)
 }
 func AIProviderPresets() []AIProviderPreset {
 	return []AIProviderPreset{{ID: "openai_compat", Name: "OpenAI 兼容（自定义）", Kind: AIProviderKindOpenAICompat, BaseURL: "https://api.openai.com/v1", Description: "填写任意 OpenAI 兼容接口地址（公网须为 https，本机环回可用 http），并填入 API Key", RequiresAPIKey: true}, {ID: "ollama", Name: "Ollama（本机）", Kind: AIProviderKindOpenAICompat, BaseURL: "http://127.0.0.1:11434/v1", Description: "本机 Ollama 服务，默认端口 11434，无需 API Key"}, {ID: "lm_studio", Name: "LM Studio（本机）", Kind: AIProviderKindOpenAICompat, BaseURL: "http://127.0.0.1:1234/v1", Description: "本机 LM Studio 服务，默认端口 1234，无需 API Key"}}
@@ -645,18 +590,6 @@ func SaveAISettings(path string, settings AISettings) (err error) {
 	return appconfig.WriteConfigFileAtomic(path, data)
 }
 func validateAISettings(s AISettings) error {
-	for _, p := range s.Providers {
-		if p.BaseURL == "" {
-			continue
-		}
-		if _, err := ValidateAIBaseURL(p.BaseURL); err != nil {
-			for fid, b := range s.Features {
-				if b.Enabled && b.ProviderID == p.ID {
-					return fmt.Errorf("功能 %s 绑定的提供方 %s 地址无效: %w", fid, p.Name, err)
-				}
-			}
-		}
-	}
 	for fid, b := range s.Features {
 		if !b.Enabled {
 			continue
@@ -666,6 +599,9 @@ func validateAISettings(s AISettings) error {
 			return fmt.Errorf("功能 %s 已开启，但绑定的模型提供方不存在", fid)
 		}
 		if _, err := ValidateAIBaseURL(p.BaseURL); err != nil {
+			if p.BaseURL != "" {
+				return fmt.Errorf("功能 %s 绑定的提供方 %s 地址无效: %w", fid, p.Name, err)
+			}
 			return err
 		}
 	}

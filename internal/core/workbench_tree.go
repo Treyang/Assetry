@@ -647,34 +647,46 @@ func (s *LibraryStore) ReadEditableTextItem(itemID string) (out libfs.TextFileSn
 	guardf(!ok, "条目缺少有效的归属文件夹，无法读取文件")
 	return libfs.ReadEditableTextFile(root, item.RelativePath)
 }
-func (s *LibraryStore) SaveEditableTextItem(itemID, content string, expected libfs.TextFileSnapshot) (updated model.AssetItem, snap libfs.TextFileSnapshot, err error) {
-	defer catchErr(&err)
+func (s *LibraryStore) mustWritableWorkbenchItem(itemID, action string) (model.AssetItem, string) {
 	item, ok := s.ItemByID(itemID)
 	guardf(!ok, "找不到条目: %s", itemID)
 	check(s.checkWorkbenchItemWritable(item))
 	root, ok := s.MountRootForItem(item)
-	guardf(!ok, "条目缺少有效的归属文件夹，无法保存文件")
+	guardf(!ok, "条目缺少有效的归属文件夹，无法%s", action)
+	return item, root
+}
+func (s *LibraryStore) txUpdateItemWithFTS(item model.AssetItem, kind model.AssetKind, title, body, errLabel string, update sqlite.Statement) {
+	id := itemDBID(item)
+	guardf(id <= 0, "条目尚未落库: %s", item.ID)
+	ctx, cancel := dbCtx()
+	defer cancel()
+	ds := s.newDBStore()
+	ocr := must(ds.reconcileOCRState(ctx, id))
+	fts := must(ds.reconcileFTSStatements(ctx, reconcileRow{id: id, kind: kind}, title, body, ocr))
+	mustWrap(ds.db.Transaction(ctx, append([]sqlite.Statement{update}, fts...)))(errLabel)
+	check(s.reloadItemsFromDB())
+}
+func (s *LibraryStore) SaveEditableTextItem(itemID, content string, expected libfs.TextFileSnapshot) (updated model.AssetItem, snap libfs.TextFileSnapshot, err error) {
+	defer catchErr(&err)
+	item, root := s.mustWritableWorkbenchItem(itemID, "保存文件")
 	snap = must(libfs.SaveEditableTextFileAtomic(root, item.RelativePath, content, expected))
 	checkf(s.persistEditedTextItem(item, item.RelativePath, snap, item.AssetTier, item.TierLocked), "文件已写入磁盘，但更新索引失败")
-	updated, ok = s.ItemByID(item.ID)
+	updated, ok := s.ItemByID(item.ID)
 	guardf(!ok, "文件已保存，但条目索引未能刷新: %s", item.ID)
 	return updated, snap, nil
 }
 func (s *LibraryStore) SaveEditableTextItemAsCopy(itemID, content string) (loaded model.AssetItem, snap libfs.TextFileSnapshot, err error) {
 	defer catchErr(&err)
-	item, ok := s.ItemByID(itemID)
-	guardf(!ok, "找不到条目: %s", itemID)
-	check(s.checkWorkbenchItemWritable(item))
-	root, hasRoot := s.MountRootForItem(item)
+	item, root := s.mustWritableWorkbenchItem(itemID, "另存副本")
 	m, hasMount := s.MountForItem(item)
-	guardf(!hasRoot || !hasMount, "条目缺少有效的归属文件夹，无法另存副本")
+	guardf(!hasMount, "条目缺少有效的归属文件夹，无法另存副本")
 	newRel, absPath, sc, cErr := libfs.SaveTextFileCopyAtomic(root, item.RelativePath, content)
 	check(cErr)
 	snap = sc
 	tier := pick(item.AssetTier != "", item.AssetTier, m.DefaultTier.DefaultTierForAuthoredFile())
 	saved := must(s.indexNewMountFile(item.MountID, newRel, absPath, "", snap.Sha256, tier, item.TierLocked, true))
 	check(s.reloadItemsFromDB())
-	loaded, ok = s.ItemByID(saved.ID)
+	loaded, ok := s.ItemByID(saved.ID)
 	if !ok {
 		return saved, snap, fmt.Errorf("副本已落库但索引未刷新: %s", saved.ID)
 	}
@@ -683,22 +695,13 @@ func (s *LibraryStore) SaveEditableTextItemAsCopy(itemID, content string) (loade
 }
 func (s *LibraryStore) persistEditedTextItem(item model.AssetItem, relPath string, snap libfs.TextFileSnapshot, tier model.AssetTier, tierLocked bool) (err error) {
 	defer catchErr(&err)
-	id := itemDBID(item)
-	guardf(id <= 0, "条目尚未落库: %s", item.ID)
 	root, ok := s.MountRootForItem(item)
 	guardf(!ok, "条目缺少有效的归属文件夹")
 	body := must(editableBodyForKind(item.Kind, filepath.Join(root, filepath.FromSlash(relPath))))
 	if snap.Size > libfs.MaxEditableTextBytes {
 		body = model.TruncateUTF8Bytes([]byte(body), 256*1024)
 	}
-	ctx, cancel := dbCtx()
-	defer cancel()
-	ds := s.newDBStore()
-	ocr := must(ds.reconcileOCRState(ctx, id))
-	fts := must(ds.reconcileFTSStatements(ctx, reconcileRow{id: id, kind: item.Kind}, item.Title, body, ocr))
-	stmts := append([]sqlite.Statement{stmt(`UPDATE items SET size = ?, mtime = ?, sha256 = ?, body = ?, asset_tier = ?, tier_locked = ?, updated_at = ? WHERE id = ?`, snap.Size, snap.MtimeNs/int64(time.Millisecond), snap.Sha256, schema.NullableString(body), nullableTier(tier), boolToInt(tierLocked), s.nowFn().UnixMilli(), id)}, fts...)
-	mustWrap(ds.db.Transaction(ctx, stmts))("更新条目与搜索索引失败")
-	check(s.reloadItemsFromDB())
+	s.txUpdateItemWithFTS(item, item.Kind, item.Title, body, "更新条目与搜索索引失败", stmt(`UPDATE items SET size = ?, mtime = ?, sha256 = ?, body = ?, asset_tier = ?, tier_locked = ?, updated_at = ? WHERE id = ?`, snap.Size, snap.MtimeNs/int64(time.Millisecond), snap.Sha256, schema.NullableString(body), nullableTier(tier), boolToInt(tierLocked), s.nowFn().UnixMilli(), itemDBID(item)))
 	if loaded, ok := s.ItemByID(item.ID); ok {
 		s.bumpItemRevision(loaded.ID)
 	}
@@ -707,11 +710,7 @@ func (s *LibraryStore) persistEditedTextItem(item model.AssetItem, relPath strin
 }
 func (s *LibraryStore) RenameMountItem(itemID, newFileName string) (updated model.AssetItem, err error) {
 	defer catchErr(&err)
-	item, ok := s.ItemByID(itemID)
-	guardf(!ok, "找不到条目: %s", itemID)
-	check(s.checkWorkbenchItemWritable(item))
-	root, ok := s.MountRootForItem(item)
-	guardf(!ok, "条目缺少有效的归属文件夹，无法重命名")
+	item, root := s.mustWritableWorkbenchItem(itemID, "重命名")
 	oldRelPath, oldBase := item.RelativePath, filepath.Base(filepath.FromSlash(item.RelativePath))
 	newRelPath, newAbsPath, rErr := libfs.RenameFileInMount(root, oldRelPath, newFileName)
 	if rErr != nil || newRelPath == oldRelPath {
@@ -723,14 +722,12 @@ func (s *LibraryStore) RenameMountItem(itemID, newFileName string) (updated mode
 		}
 		return model.AssetItem{}, fmt.Errorf("%w（已把磁盘文件改回原名 %s）", pErr, oldRelPath)
 	}
-	updated, ok = s.ItemByID(item.ID)
+	updated, ok := s.ItemByID(item.ID)
 	guardf(!ok, "重命名已落库但索引未刷新: %s", item.ID)
 	return updated, nil
 }
 func (s *LibraryStore) persistRenamedItem(item model.AssetItem, newRelPath, newAbsPath string) (err error) {
 	defer catchErr(&err)
-	id := itemDBID(item)
-	guardf(id <= 0, "条目尚未落库: %s", item.ID)
 	info := mustWrap(os.Stat(newAbsPath))("读取重命名后的文件状态失败")
 	_, inode, iErr := libfs.StatDirIdentity(newAbsPath)
 	checkf(iErr, "读取重命名后的文件 inode 失败")
@@ -738,14 +735,7 @@ func (s *LibraryStore) persistRenamedItem(item model.AssetItem, newRelPath, newA
 	ext := filepath.Ext(fileBase)
 	title, kind := firstNonEmpty(strings.TrimSuffix(fileBase, ext), fileBase), model.AssetKindFromFileExt(ext)
 	body := must(editableBodyForKind(kind, newAbsPath))
-	ctx, cancel := dbCtx()
-	defer cancel()
-	ds := s.newDBStore()
-	ocr := must(ds.reconcileOCRState(ctx, id))
-	fts := must(ds.reconcileFTSStatements(ctx, reconcileRow{id: id, kind: kind}, title, body, ocr))
-	stmts := append([]sqlite.Statement{stmt(`UPDATE items SET rel_path = ?, name = ?, ext = ?, kind = ?, body = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`, newRelPath, title, ext, string(kind), schema.NullableString(body), info.Size(), info.ModTime().UnixMilli(), inode, s.nowFn().UnixMilli(), id)}, fts...)
-	mustWrap(ds.db.Transaction(ctx, stmts))("更新重命名条目失败")
-	check(s.reloadItemsFromDB())
+	s.txUpdateItemWithFTS(item, kind, title, body, "更新重命名条目失败", stmt(`UPDATE items SET rel_path = ?, name = ?, ext = ?, kind = ?, body = ?, size = ?, mtime = ?, inode = ?, missing = 0, updated_at = ? WHERE id = ?`, newRelPath, title, ext, string(kind), schema.NullableString(body), info.Size(), info.ModTime().UnixMilli(), inode, s.nowFn().UnixMilli(), itemDBID(item)))
 	s.touchTree(item.ID)
 	return nil
 }

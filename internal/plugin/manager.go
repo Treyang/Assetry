@@ -175,11 +175,7 @@ func NewManager(hubDataDir, hostVersion string, backend HostBackend) (*Manager, 
 	}
 	return &Manager{hubDataDir: hubDataDir, hostVersion: hostVersion, backend: backend, plugins: map[string]*pluginRecord{}, bindings: bindings, runtime: map[string]*EntryRuntimeState{}, diary: newDiaryService(""), now: time.Now}, nil
 }
-func (m *Manager) DiaryService() *diaryService {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.diary
-}
+func (m *Manager) DiaryService() *diaryService { m.mu.RLock(); defer m.mu.RUnlock(); return m.diary }
 func (m *Manager) SaveDiaryAssetFile(absPath string) (string, int, error) {
 	svc := m.DiaryService()
 	if svc == nil {

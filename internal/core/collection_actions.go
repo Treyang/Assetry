@@ -246,11 +246,11 @@ func (s *LibraryStore) SavedAssetUIDsForSource(sourceUID string) (out []string, 
 	}
 	norm, ok := identity.ParseULID(sourceUID)
 	guardf(!ok, "来源条目 uid 格式非法: %q", sourceUID)
-	if !must(collectionTableExists(s.db, "item_relations")) {
+	ctx, cancel := dbCtx()
+	defer cancel()
+	if !must(dbTableExists(ctx, s.db, "item_relations")) {
 		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	rows := mustWrap(s.db.Query(ctx, `SELECT r.from_uid FROM item_relations r JOIN items i ON i.uid = r.from_uid AND i.deleted_at IS NULL WHERE r.to_uid = ? AND r.kind = ? ORDER BY r.created_at ASC, r.from_uid ASC`, norm, string(model.RelationSavedFrom)))("查询已转存资产失败")
 	out = make([]string, 0, len(rows.Values))
 	for _, row := range rows.Values {
@@ -454,7 +454,9 @@ func (s *LibraryStore) savedAssetUIDsMap() (map[string][]string, error) {
 	if s == nil || s.db == nil {
 		return map[string][]string{}, nil
 	}
-	if exists, err := collectionTableExists(s.db, "item_relations"); err != nil || !exists {
+	ctx, cancel := dbCtx()
+	defer cancel()
+	if exists, err := dbTableExists(ctx, s.db, "item_relations"); err != nil || !exists {
 		return map[string][]string{}, err
 	}
 	rows, err := s.dbQuery(`SELECT r.to_uid, r.from_uid FROM item_relations r JOIN items i ON i.uid = r.from_uid AND i.deleted_at IS NULL WHERE r.kind = ? ORDER BY r.created_at ASC, r.from_uid ASC`, string(model.RelationSavedFrom))
@@ -658,29 +660,16 @@ func (s *LibraryStore) exportItemRelations() ([]model.ItemRelation, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	if exists, err := collectionTableExists(s.db, "item_relations"); err != nil || !exists {
+	ctx, cancel := dbCtx()
+	defer cancel()
+	if exists, err := dbTableExists(ctx, s.db, "item_relations"); err != nil || !exists {
 		return nil, err
 	}
-	rows, err := s.dbQuery(`SELECT from_uid, to_uid, kind, created_at FROM item_relations ORDER BY created_at ASC, from_uid ASC, to_uid ASC`)
+	rows, err := s.db.Query(ctx, `SELECT from_uid, to_uid, kind, created_at FROM item_relations ORDER BY created_at ASC, from_uid ASC, to_uid ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("读取血缘记录失败: %w", err)
 	}
-	out := make([]model.ItemRelation, 0, len(rows.Values))
-	for _, r := range rows.Values {
-		if len(r) >= 4 {
-			out = append(out, model.ItemRelation{FromUID: asString(r[0]), ToUID: asString(r[1]), Kind: model.RelationKind(asString(r[2])), CreatedAt: time.UnixMilli(asInt64(r[3]))})
-		}
-	}
-	return out, nil
-}
-func collectionTableExists(db *sqlite.DB, name string) (bool, error) {
-	if db == nil {
-		return false, nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	rows, err := db.Query(ctx, `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1`, name)
-	return err == nil && len(rows.Values) > 0, err
+	return scanItemRelations(rows), nil
 }
 func collectionExportTime(t time.Time) string {
 	return pick(t.IsZero() || t.UnixMilli() <= 0, "", t.Format(time.RFC3339))

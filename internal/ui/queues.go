@@ -215,9 +215,7 @@ func (a *AppController) thumbQueue() thumbQueueBackend {
 func (a *AppController) aiSummaryQueue() aiSummaryQueueBackend {
 	return resolveQueueBackend[aiSummaryQueueBackend](a.aiSummaryOverride, a.store, a.store)
 }
-func (a *AppController) embeddingQueue() embeddingQueueBackend {
-	return resolveQueueBackend[embeddingQueueBackend](a.embeddingQueueOverride, a.store, a.store)
-}
+
 func (a *AppController) ensureOCRPool() *ocrhelper.Pool {
 	return lockGet(&a.ocrPoolMu, func() *ocrhelper.Pool {
 		if a.ocrPool != nil || a.quittingAtomic.Load() {
@@ -235,21 +233,20 @@ func (a *AppController) closeOCRPool() {
 		}
 	}
 }
-func (a *AppController) resolveOCRClient() ocrhelper.OCRClient {
-	if p, ok := a.ocrQueue().(ocrClientProvider); ok && p.OCRClient() != nil {
-		return p.OCRClient()
-	}
-	if pool := a.ensureOCRPool(); pool != nil {
-		return pool
-	}
-	return defaultOCRClient{}
+func (a *AppController) canPumpWithPace(dispatch func(func())) bool {
+	return a.canPumpQueue(dispatch) && a.paceAllowsPump()
 }
 func (a *AppController) pumpOCR() {
 	q := a.ocrQueue()
-	if !a.canPumpQueue(a.ocrDispatch) || q == nil || !a.paceAllowsPump() {
+	if q == nil || !a.canPumpWithPace(a.ocrDispatch) {
 		return
 	}
-	client := a.resolveOCRClient()
+	client := ocrhelper.OCRClient(defaultOCRClient{})
+	if p, ok := q.(ocrClientProvider); ok && p.OCRClient() != nil {
+		client = p.OCRClient()
+	} else if pool := a.ensureOCRPool(); pool != nil {
+		client = pool
+	}
 	pumpAsyncQueue(a, asyncQueueSpec[core.OCRJob, ocrhelper.OCRHelperResult]{
 		limit: workerMaxConcurrency, running: &a.ocrRunning, dispatch: a.ocrDispatch, next: q.NextOCRJob, newCtx: q.OCRContext, flushOnEmpty: true, notifyOnDone: true, doNotch: true, reason: "ocr",
 		run: func(ctx context.Context, job core.OCRJob) (ocrhelper.OCRHelperResult, error) {
@@ -266,7 +263,7 @@ func (a *AppController) pumpOCR() {
 }
 func (a *AppController) pumpThumb() {
 	q := a.thumbQueue()
-	if !a.canPumpQueue(a.thumbDispatch) || q == nil || !a.paceAllowsPump() {
+	if q == nil || !a.canPumpWithPace(a.thumbDispatch) {
 		return
 	}
 	a.ensureOCRPool()
@@ -286,7 +283,7 @@ func (a *AppController) pumpThumb() {
 }
 func (a *AppController) pumpAISummary() {
 	q := a.aiSummaryQueue()
-	if !a.canPumpQueue(a.aiSummaryDispatch) || q == nil || !a.paceAllowsPump() {
+	if q == nil || !a.canPumpWithPace(a.aiSummaryDispatch) {
 		return
 	}
 	pumpAsyncQueue(a, asyncQueueSpec[core.AISummaryJob, func() error]{
@@ -353,7 +350,11 @@ func (a *AppController) schedulePaceDelayedPumps(delay time.Duration) {
 func (a *AppController) startPaceMonitor() {
 	when(a.paceMon == nil && a.paceOverride == nil, func() {
 		m := pace.NewMonitor(nil, pace.DefaultPollInterval)
-		m.Subscribe(a.onPaceDecision)
+		m.Subscribe(func(d pace.Decision) {
+			a.runOnMainSafe(a.paceDispatch, func() {
+				when(!a.quitting, func() { a.emitPaceChanged(d); when(!d.PauseBackground, a.pumpAllBackgroundQueues) })
+			})
+		})
 		a.paceMon = m
 		m.Start()
 	})
@@ -361,11 +362,6 @@ func (a *AppController) startPaceMonitor() {
 func (a *AppController) stopPaceMonitor() {
 	when(a.pacePumpTimer != nil, func() { a.pacePumpTimer.Stop(); a.pacePumpTimer = nil })
 	when(a.paceMon != nil, func() { a.paceMon.Close(); a.paceMon = nil })
-}
-func (a *AppController) onPaceDecision(d pace.Decision) {
-	a.runOnMainSafe(a.paceDispatch, func() {
-		when(!a.quitting, func() { a.emitPaceChanged(d); when(!d.PauseBackground, a.pumpAllBackgroundQueues) })
-	})
 }
 func (a *AppController) pumpVisual() {
 	if a.store == nil || a.quitting || !a.store.HasActiveLibrary() || a.store.IsLibraryReadOnly || a.store.IsLibraryDisconnected || !a.paceAllowsPump() {
@@ -385,8 +381,8 @@ func (a *AppController) pumpVisual() {
 	})
 }
 func (a *AppController) pumpEmbeddings() {
-	q := a.embeddingQueue()
-	if !a.canPumpQueue(a.embeddingDispatch) || q == nil || !a.paceAllowsPump() {
+	q := resolveQueueBackend[embeddingQueueBackend](a.embeddingQueueOverride, a.store, a.store)
+	if q == nil || !a.canPumpWithPace(a.embeddingDispatch) {
 		return
 	}
 	a.ensureOCRPool()
@@ -534,24 +530,20 @@ func (a *AppController) monitorDocumentWatcher(itemID, absPath string, ctx conte
 		if info, err := os.Stat(absPath); err == nil {
 			mtimeNs = info.ModTime().UnixNano()
 		}
-		if !a.isSelfSaveEcho(absPath, mtimeNs) {
-			a.runOnMainSafe(a.watchDispatch, func() { a.notifyDocumentFileChanged(itemID, mtimeNs) })
+		if !lockGet(&a.docWatchMu, func() bool {
+			return a.lastSelfSavePath == absPath && a.lastSelfSaveMtimeNs != 0 && !a.lastSelfSaveAt.IsZero() && time.Since(a.lastSelfSaveAt) <= selfSaveEchoWindow && mtimeNs == a.lastSelfSaveMtimeNs
+		}) {
+			a.runOnMainSafe(a.watchDispatch, func() {
+				when(a.docFileChangedFn != nil, func() { a.docFileChangedFn(itemID, mtimeNs) })
+				when(a.vueWin != nil && !a.quittingAtomic.Load(), func() {
+					a.emitVueEvent(vueFileChangedEvent, map[string]string{"itemId": itemID, "mtimeNs": strconv.FormatInt(mtimeNs, 10)})
+				})
+			})
 		}
 	}
 }
-func (a *AppController) isSelfSaveEcho(absPath string, mtimeNs int64) bool {
-	return lockGet(&a.docWatchMu, func() bool {
-		return a.lastSelfSavePath == absPath && a.lastSelfSaveMtimeNs != 0 && !a.lastSelfSaveAt.IsZero() && time.Since(a.lastSelfSaveAt) <= selfSaveEchoWindow && mtimeNs == a.lastSelfSaveMtimeNs
-	})
-}
 func (a *AppController) noteTextSaved(_ string, absPath string, mtimeNs int64) {
 	withLock(&a.docWatchMu, func() { a.lastSelfSavePath, a.lastSelfSaveMtimeNs, a.lastSelfSaveAt = absPath, mtimeNs, time.Now() })
-}
-func (a *AppController) notifyDocumentFileChanged(itemID string, mtimeNs int64) {
-	when(a.docFileChangedFn != nil, func() { a.docFileChangedFn(itemID, mtimeNs) })
-	when(a.vueWin != nil && !a.quittingAtomic.Load(), func() {
-		a.emitVueEvent(vueFileChangedEvent, map[string]string{"itemId": itemID, "mtimeNs": strconv.FormatInt(mtimeNs, 10)})
-	})
 }
 func (a *AppController) stopDocumentWatch() {
 	var w *mygo.FileWatcher
@@ -563,18 +555,15 @@ func (a *AppController) stopDocumentWatch() {
 	when(w != nil, func() { _ = w.Close() })
 }
 func (a *AppController) stopAllFileWatchers() { a.stopAllMountWatchers(); a.stopDocumentWatch() }
-func (a *AppController) isMountActivelyWatched(uid, root string) bool {
-	return a != nil && uid != "" && root != "" && lockGet(&a.mountWatchMu, func() bool { e := a.mountWatchers[uid]; return e != nil && e.root == root })
-}
-func (a *AppController) scanAllMountsAsync()       { a.scanMountsAsync(false) }
-func (a *AppController) scanUnwatchedMountsAsync() { a.scanMountsAsync(true) }
+func (a *AppController) scanAllMountsAsync()  { a.scanMountsAsync(false) }
 func (a *AppController) scanMountsAsync(skipWatched bool) {
 	if a.store == nil || !a.store.IsHubMode() || a.quitting {
 		return
 	}
 	a.store.RefreshMountOnlineStates()
 	for _, m := range a.store.Mounts() {
-		when(m.State == model.MountStateOnline && (!skipWatched || !a.isMountActivelyWatched(m.UID, m.RootPath)), func() { a.scanSingleMountAsync(m.UID) })
+		watched := skipWatched && m.UID != "" && m.RootPath != "" && lockGet(&a.mountWatchMu, func() bool { e := a.mountWatchers[m.UID]; return e != nil && e.root == m.RootPath })
+		when(m.State == model.MountStateOnline && !watched, func() { a.scanSingleMountAsync(m.UID) })
 	}
 }
 func (a *AppController) scanSingleMountAsync(mountUID string) {
@@ -638,5 +627,5 @@ func (a *AppController) onVueWindowFocus() {
 	}
 	a.lastFocusScanAt = now
 	a.syncMountWatchers()
-	a.scanUnwatchedMountsAsync()
+	a.scanMountsAsync(true)
 }

@@ -945,12 +945,7 @@ func (s *Service) UpdateMountCapability(ctx context.Context, mountUID, capabilit
 		if err := st.UpdateMountCapability(uid, capVal); err != nil {
 			return MountDTO{}, err
 		}
-		m, ok := st.MountByUID(uid)
-		if !ok {
-			return MountDTO{}, fmt.Errorf("找不到挂载文件夹: %s", mountUID)
-		}
-		s.invalidateBootstrapCache()
-		return s.buildMountDTO(st, m), nil
+		return s.refreshedMountDTO(st, uid, mountUID)
 	})
 }
 func (s *Service) RenameMount(ctx context.Context, req RenameMountRequest) (MountDTO, error) {
@@ -959,12 +954,7 @@ func (s *Service) RenameMount(ctx context.Context, req RenameMountRequest) (Moun
 		if err := st.RenameMount(uid, req.Name); err != nil {
 			return MountDTO{}, err
 		}
-		m, ok := st.MountByUID(uid)
-		if !ok {
-			return MountDTO{}, fmt.Errorf("找不到挂载文件夹: %s", uid)
-		}
-		s.invalidateBootstrapCache()
-		return s.buildMountDTO(st, m), nil
+		return s.refreshedMountDTO(st, uid, uid)
 	})
 }
 func (s *Service) UpdateMountProps(ctx context.Context, req UpdateMountPropsRequest) (MountDTO, error) {
@@ -995,12 +985,7 @@ func (s *Service) UpdateMountProps(ctx context.Context, req UpdateMountPropsRequ
 				return MountDTO{}, err
 			}
 		}
-		m, ok := st.MountByUID(uid)
-		if !ok {
-			return MountDTO{}, fmt.Errorf("找不到挂载文件夹: %s", uid)
-		}
-		s.invalidateBootstrapCache()
-		return s.buildMountDTO(st, m), nil
+		return s.refreshedMountDTO(st, uid, uid)
 	})
 }
 func (s *Service) DissolveMount(ctx context.Context, req DissolveMountRequest) (DissolveMountResponse, error) {
@@ -1058,6 +1043,14 @@ func makeMountDTO(m model.Mount, count int, items []model.AssetItem) MountDTO {
 }
 func isMountHiddenInFolders(kind model.MountKind) bool {
 	return kind == model.MountKindSystemInbox || kind == model.MountKindSystemScreenshots
+}
+func (s *Service) refreshedMountDTO(st *core.LibraryStore, uid, shown string) (MountDTO, error) {
+	m, ok := st.MountByUID(uid)
+	if !ok {
+		return MountDTO{}, fmt.Errorf("找不到挂载文件夹: %s", shown)
+	}
+	s.invalidateBootstrapCache()
+	return s.buildMountDTO(st, m), nil
 }
 func (s *Service) buildMountDTO(st *core.LibraryStore, m model.Mount) MountDTO {
 	items, count := st.ReadItemsView(), 0

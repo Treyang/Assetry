@@ -148,22 +148,31 @@ func (c OpenAICompatClient) CompleteChat(ctx context.Context, cfg AIConfig, syst
 	}
 	return c.chat(ctx, cfg, []aiChatMessage{{Role: "system", Content: systemPrompt}, {Role: "user", Content: userPrompt}}, maxTokens, false, true)
 }
-func (c OpenAICompatClient) doJSON(ctx context.Context, cfg AIConfig, method, endpoint string, reqBody any, maxBytes int, reqLabel, respLabel string, anthropic bool, dst any) error {
+func (c OpenAICompatClient) doJSONEndpoints(ctx context.Context, cfg AIConfig, method string, endpoints []string, reqBody any, maxBytes int, reqLabel, respLabel string, anthropic bool, newDst func() any) (any, error) {
 	var body []byte
 	if reqBody != nil {
 		var err error
 		if body, err = json.Marshal(reqBody); err != nil {
-			return fmt.Errorf("生成%s请求体失败: %w", reqLabel, err)
+			return nil, fmt.Errorf("生成%s请求体失败: %w", reqLabel, err)
 		}
 	}
-	data, err := c.doGuardedRequestWithLimit(ctx, cfg, method, endpoint, body, maxBytes, anthropic)
-	if err != nil {
-		return err
+	var lastErr error
+	for i, ep := range endpoints {
+		data, err := c.doGuardedRequestWithLimit(ctx, cfg, method, ep, body, maxBytes, anthropic)
+		if err != nil {
+			lastErr = err
+			if i+1 < len(endpoints) && isHTTPFallbackStatus(err) {
+				continue
+			}
+			return nil, err
+		}
+		dst := newDst()
+		if err := json.Unmarshal(data, dst); err != nil {
+			return nil, fmt.Errorf("%s接口返回的不是合法 JSON：%s", respLabel, model.TruncateRunes(strings.TrimSpace(RedactAPIKey(string(data), cfg.APIKey)), 160))
+		}
+		return dst, nil
 	}
-	if err := json.Unmarshal(data, dst); err != nil {
-		return fmt.Errorf("%s接口返回的不是合法 JSON：%s", respLabel, model.TruncateRunes(strings.TrimSpace(RedactAPIKey(string(data), cfg.APIKey)), 160))
-	}
-	return nil
+	return nil, lastErr
 }
 func resolveChatTemp(cfg AIConfig, creative, useModelParams bool, capMax float64) *float64 {
 	if useModelParams && cfg.Temperature != nil {
@@ -201,39 +210,32 @@ func (c OpenAICompatClient) chat(ctx context.Context, cfg AIConfig, messages []a
 			payload.ReasoningEffort = e
 		}
 	}
-	var lastErr error
-	for i, endpoint := range endpoints {
-		var parsed struct {
-			Choices []struct {
-				Message struct {
-					Content string `json:"content"`
-				} `json:"message"`
-				Text string `json:"text"`
-			} `json:"choices"`
-			Error *aiAPIError `json:"error"`
-		}
-		err := c.doJSON(ctx, cfg, http.MethodPost, endpoint, payload, aiMaxResponseBytes, " AI ", "AI ", false, &parsed)
-		if err != nil {
-			lastErr = err
-			if i+1 < len(endpoints) && isHTTPFallbackStatus(err) {
-				continue
-			}
-			if looksLikeAnthropicAuthError(err) {
-				if text, aErr := c.chatAnthropic(ctx, cfg, messages, effectiveMax, creative, useModelParams); aErr == nil {
-					return text, nil
-				}
-			}
-			return "", err
-		}
-		if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
-			return "", fmt.Errorf("AI 接口返回错误：%s", RedactAPIKey(strings.TrimSpace(parsed.Error.Message), cfg.APIKey))
-		}
-		if len(parsed.Choices) == 0 {
-			return "", fmt.Errorf("AI 接口未返回任何结果：请确认 BaseURL 是兼容的对话接口")
-		}
-		return firstNonEmpty(parsed.Choices[0].Message.Content, parsed.Choices[0].Text), nil
+	type chatResp struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			Text string `json:"text"`
+		} `json:"choices"`
+		Error *aiAPIError `json:"error"`
 	}
-	return "", lastErr
+	raw, err := c.doJSONEndpoints(ctx, cfg, http.MethodPost, endpoints, payload, aiMaxResponseBytes, " AI ", "AI ", false, func() any { return &chatResp{} })
+	if err != nil {
+		if looksLikeAnthropicAuthError(err) {
+			if text, aErr := c.chatAnthropic(ctx, cfg, messages, effectiveMax, creative, useModelParams); aErr == nil {
+				return text, nil
+			}
+		}
+		return "", err
+	}
+	parsed := raw.(*chatResp)
+	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
+		return "", fmt.Errorf("AI 接口返回错误：%s", RedactAPIKey(strings.TrimSpace(parsed.Error.Message), cfg.APIKey))
+	}
+	if len(parsed.Choices) == 0 {
+		return "", fmt.Errorf("AI 接口未返回任何结果：请确认 BaseURL 是兼容的对话接口")
+	}
+	return firstNonEmpty(parsed.Choices[0].Message.Content, parsed.Choices[0].Text), nil
 }
 func (c OpenAICompatClient) chatAnthropic(ctx context.Context, cfg AIConfig, messages []aiChatMessage, effectiveMax int, creative, useModelParams bool) (string, error) {
 	endpoints, err := buildAnthropicEndpointURLs(cfg.BaseURL, "/messages")
@@ -258,81 +260,61 @@ func (c OpenAICompatClient) chatAnthropic(ctx context.Context, cfg AIConfig, mes
 		convo = []aiChatMessage{{Role: "user", Content: aiTestConnectionPrompt}}
 	}
 	payload := aiAnthropicRequest{Model: cfg.Model, MaxTokens: effectiveMax, System: strings.Join(sysParts, "\n\n"), Messages: convo, Temperature: resolveChatTemp(cfg, creative, useModelParams, 1.0)}
-	var lastErr error
-	for i, endpoint := range endpoints {
-		var parsed struct {
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-			Error *aiAPIError `json:"error"`
-		}
-		err := c.doJSON(ctx, cfg, http.MethodPost, endpoint, payload, aiMaxResponseBytes, " AI ", "AI ", true, &parsed)
-		if err != nil {
-			lastErr = err
-			if i+1 < len(endpoints) && isHTTPFallbackStatus(err) {
-				continue
-			}
-			return "", err
-		}
-		if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
-			return "", fmt.Errorf("AI 接口返回错误：%s", RedactAPIKey(strings.TrimSpace(parsed.Error.Message), cfg.APIKey))
-		}
-		parts := make([]string, 0, len(parsed.Content))
-		for _, block := range parsed.Content {
-			if (block.Type == "" || block.Type == "text") && strings.TrimSpace(block.Text) != "" {
-				parts = append(parts, block.Text)
-			}
-		}
-		if len(parts) == 0 {
-			return "", fmt.Errorf("AI 接口未返回任何文本内容：请确认 Anthropic 接口与模型名是否正确")
-		}
-		return strings.TrimSpace(strings.Join(parts, "\n")), nil
+	type anthResp struct {
+		Content []struct{ Type, Text string } `json:"content"`
+		Error   *aiAPIError                   `json:"error"`
 	}
-	return "", lastErr
+	raw, err := c.doJSONEndpoints(ctx, cfg, http.MethodPost, endpoints, payload, aiMaxResponseBytes, " AI ", "AI ", true, func() any { return &anthResp{} })
+	if err != nil {
+		return "", err
+	}
+	parsed := raw.(*anthResp)
+	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
+		return "", fmt.Errorf("AI 接口返回错误：%s", RedactAPIKey(strings.TrimSpace(parsed.Error.Message), cfg.APIKey))
+	}
+	parts := make([]string, 0, len(parsed.Content))
+	for _, block := range parsed.Content {
+		if (block.Type == "" || block.Type == "text") && strings.TrimSpace(block.Text) != "" {
+			parts = append(parts, block.Text)
+		}
+	}
+	if len(parts) == 0 {
+		return "", fmt.Errorf("AI 接口未返回任何文本内容：请确认 Anthropic 接口与模型名是否正确")
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n")), nil
 }
 func (c OpenAICompatClient) listModelsFromEndpoints(ctx context.Context, cfg AIConfig, endpoints []string, anthropic bool) ([]string, error) {
-	var lastErr error
-	for i, endpoint := range endpoints {
-		var raw struct {
-			Data []struct {
-				ID string `json:"id"`
-			} `json:"data"`
-			Models []struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
-			} `json:"models"`
-		}
-		err := c.doJSON(ctx, cfg, http.MethodGet, endpoint, nil, aiMaxResponseBytes, "", "模型列表", anthropic, &raw)
-		if err != nil {
-			lastErr = err
-			if i+1 < len(endpoints) && isHTTPFallbackStatus(err) {
-				continue
-			}
-			return nil, err
-		}
-		seen, models := make(map[string]bool), make([]string, 0, len(raw.Data)+len(raw.Models))
-		add := func(v string) {
-			if id := strings.TrimSpace(v); id != "" && len([]rune(id)) <= 200 && !seen[id] {
-				seen[id], models = true, append(models, id)
-			}
-		}
-		for _, m := range raw.Data {
-			add(m.ID)
-		}
-		for _, m := range raw.Models {
-			add(firstNonEmpty(m.ID, m.Name))
-		}
-		sort.Strings(models)
-		if len(models) > AIMaxFetchedModels {
-			models = models[:AIMaxFetchedModels]
-		}
-		if len(models) == 0 {
-			return nil, fmt.Errorf("接口未返回可用模型列表，可手动输入模型名称")
-		}
-		return models, nil
+	type modelsResp struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Models []struct{ ID, Name string } `json:"models"`
 	}
-	return nil, lastErr
+	res, err := c.doJSONEndpoints(ctx, cfg, http.MethodGet, endpoints, nil, aiMaxResponseBytes, "", "模型列表", anthropic, func() any { return &modelsResp{} })
+	if err != nil {
+		return nil, err
+	}
+	raw := res.(*modelsResp)
+	seen, models := make(map[string]bool), make([]string, 0, len(raw.Data)+len(raw.Models))
+	add := func(v string) {
+		if id := strings.TrimSpace(v); id != "" && len([]rune(id)) <= 200 && !seen[id] {
+			seen[id], models = true, append(models, id)
+		}
+	}
+	for _, m := range raw.Data {
+		add(m.ID)
+	}
+	for _, m := range raw.Models {
+		add(firstNonEmpty(m.ID, m.Name))
+	}
+	sort.Strings(models)
+	if len(models) > AIMaxFetchedModels {
+		models = models[:AIMaxFetchedModels]
+	}
+	if len(models) == 0 {
+		return nil, fmt.Errorf("接口未返回可用模型列表，可手动输入模型名称")
+	}
+	return models, nil
 }
 func (c OpenAICompatClient) ListModels(ctx context.Context, cfg AIConfig) (_ []string, err error) {
 	defer catchErr(&err)
@@ -365,28 +347,16 @@ func (c OpenAICompatClient) CreateEmbedding(ctx context.Context, cfg AIConfig, i
 	}
 	endpoints, err := candidateEmbeddingsURLs(cfg.BaseURL)
 	check(err)
-	var parsed struct {
+	type embResp struct {
 		Data []struct {
 			Embedding []float32 `json:"embedding"`
 			Index     int       `json:"index"`
 		} `json:"data"`
 		Error *aiAPIError `json:"error"`
 	}
-	var lastErr error
-	for i, endpoint := range endpoints {
-		parsed.Data, parsed.Error = nil, nil
-		err := c.doJSON(ctx, cfg, http.MethodPost, endpoint, aiEmbeddingRequest{Model: cfg.Model, Input: text}, aiMaxEmbeddingResponseBytes, "嵌入", "嵌入", false, &parsed)
-		if err != nil {
-			lastErr = err
-			if i+1 < len(endpoints) && isHTTPFallbackStatus(err) {
-				continue
-			}
-			return nil, err
-		}
-		lastErr = nil
-		break
-	}
-	check(lastErr)
+	res, err := c.doJSONEndpoints(ctx, cfg, http.MethodPost, endpoints, aiEmbeddingRequest{Model: cfg.Model, Input: text}, aiMaxEmbeddingResponseBytes, "嵌入", "嵌入", false, func() any { return &embResp{} })
+	check(err)
+	parsed := res.(*embResp)
 	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
 		return nil, fmt.Errorf("嵌入接口返回错误：%s", RedactAPIKey(strings.TrimSpace(parsed.Error.Message), cfg.APIKey))
 	}

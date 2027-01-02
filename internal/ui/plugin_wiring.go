@@ -36,6 +36,7 @@ var (
 	errPluginHostUnavail   = errors.New("host_unavailable: 资产库尚未连接")
 	errPluginMgrUninit     = errors.New("插件管理器尚未初始化（资产库未绑定）")
 	pluginPageNotifyEvent  = mygo.NewEvent[pluginPageNotifyPayload]("assetry-plugin:event")
+	builtinEditorPages     = map[string]string{plugin.BuiltinDiaryID: "index.html", plugin.BuiltinQuickNoteID: "board.html"}
 )
 
 type pluginSlotState struct {
@@ -45,11 +46,6 @@ type pluginSlotState struct {
 	Visible                                  bool
 	HiddenSince                              time.Time
 }
-
-func pluginSlotContains(st pluginSlotState, x, y float64) bool {
-	return st.Visible && st.Width > 0 && st.Height > 0 && x >= st.X && x <= st.X+st.Width && y >= st.Y && y <= st.Y+st.Height
-}
-
 type pluginProtocolDispatcher struct{ ctrl *AppController }
 type pluginHostBackend struct{ ctrl *AppController }
 type pluginPageNotifyPayload struct {
@@ -59,6 +55,9 @@ type pluginPageNotifyPayload struct {
 
 var _ plugin.HostBackend = (*pluginHostBackend)(nil)
 
+func pluginSlotContains(st pluginSlotState, x, y float64) bool {
+	return st.Visible && st.Width > 0 && st.Height > 0 && x >= st.X && x <= st.X+st.Width && y >= st.Y && y <= st.Y+st.Height
+}
 func pluginSlotRecycleDue(st pluginSlotState, now time.Time) (bool, bool) {
 	if st.Visible || st.HiddenSince.IsZero() {
 		return false, false
@@ -88,17 +87,6 @@ func (a *AppController) currentPluginManager() *plugin.Manager {
 	defer a.pluginMgrMu.RUnlock()
 	return a.pluginMgr
 }
-func (a *AppController) setPluginManager(mgr *plugin.Manager) {
-	a.pluginMgrMu.Lock()
-	defer a.pluginMgrMu.Unlock()
-	a.pluginMgr = mgr
-}
-func (a *AppController) requirePluginManager() (*plugin.Manager, error) {
-	if mgr := a.currentPluginManager(); mgr != nil {
-		return mgr, nil
-	}
-	return nil, errPluginMgrUninit
-}
 func (a *AppController) ensurePluginPages() *plugin.PageRegistry {
 	return lockGet(&a.pluginPagesMu, func() *plugin.PageRegistry {
 		when(a.pluginPages == nil, func() { a.pluginPages = plugin.NewPageRegistry() })
@@ -127,19 +115,9 @@ func (a *AppController) initPluginManager() {
 		log.Printf("assetry/plugin: 扫描插件失败: %v", err)
 	}
 	mgr.RegisterBuiltinDescriptors(builtinNotchEntries())
-	a.setPluginManager(mgr)
-}
-func (a *AppController) pluginTrashFn() func(string) error {
-	if a.pluginTrashOverride != nil {
-		return a.pluginTrashOverride
-	}
-	return func(p string) error {
-		if _, err := os.Stat(p); err != nil && os.IsNotExist(err) {
-			return nil
-		}
-		_, err := libfs.MoveToSystemTrash(p)
-		return err
-	}
+	a.pluginMgrMu.Lock()
+	a.pluginMgr = mgr
+	a.pluginMgrMu.Unlock()
 }
 func (a *AppController) pluginHandlerFor(mgr *plugin.Manager) http.Handler {
 	return lockGet(&a.pluginHandlerMu, func() http.Handler {
@@ -188,11 +166,13 @@ func runRecover[T any](fn func() (T, error)) (out T, err error) {
 	}()
 	return fn()
 }
-func callPluginOnMainValue[T any](a *AppController, ctx context.Context, fn func() (T, error)) (T, error) {
-	var out T
-	var err error
+func callPluginStore[T any](b *pluginHostBackend, ctx context.Context, fn func(*AppController) (T, error)) (out T, err error) {
+	if b.ctrl == nil || b.ctrl.store == nil {
+		return out, errPluginHostUnavail
+	}
+	run := func() (T, error) { return runRecover(func() (T, error) { return fn(b.ctrl) }) }
 	if ctx == nil || ctx.Done() == nil {
-		a.dispatchPlugin(func() { out, err = runRecover(fn) })
+		b.ctrl.dispatchPlugin(func() { out, err = run() })
 		return out, err
 	}
 	if err = ctx.Err(); err != nil {
@@ -203,12 +183,12 @@ func callPluginOnMainValue[T any](a *AppController, ctx context.Context, fn func
 		err error
 	}
 	done := make(chan res, 1)
-	a.dispatchPlugin(func() {
+	b.ctrl.dispatchPlugin(func() {
 		if ce := ctx.Err(); ce != nil {
 			done <- res{out, ce}
 			return
 		}
-		v, e := runRecover(fn)
+		v, e := run()
 		done <- res{v, e}
 	})
 	select {
@@ -217,13 +197,6 @@ func callPluginOnMainValue[T any](a *AppController, ctx context.Context, fn func
 	case <-ctx.Done():
 		return out, ctx.Err()
 	}
-}
-func callPluginStore[T any](b *pluginHostBackend, ctx context.Context, fn func(*AppController) (T, error)) (T, error) {
-	var zero T
-	if b.ctrl == nil || b.ctrl.store == nil {
-		return zero, errPluginHostUnavail
-	}
-	return callPluginOnMainValue(b.ctrl, ctx, func() (T, error) { return fn(b.ctrl) })
 }
 func (b *pluginHostBackend) dispatch(fn func(*AppController)) {
 	when(b.ctrl != nil, func() { b.ctrl.dispatchPlugin(func() { fn(b.ctrl) }) })
@@ -237,23 +210,14 @@ func (b *pluginHostBackend) HostInfo() plugin.HostInfo {
 func (a *AppController) pluginHostInfo() plugin.HostInfo {
 	a.ensurePrefs()
 	p := lockGet(&a.prefsMu, func() UIPreferences { return normalizePreferences(a.prefs) })
-	px := clampOrd(int(p.Appearance.FontScale*fontSizeBasePx+0.5), fontSizeMinPx, fontSizeMaxPx)
-	mode := p.Appearance.ThemeMode
-	theme := pick(mode == "dark" || (mode != "light" && p.Appearance.Preset == AppearancePresetGraphite), "dark", "light")
-	tone, hex := p.Appearance.AccentTone, cmp.Or(p.Appearance.AccentHex, p.Appearance.PrimaryHex)
+	ap := p.Appearance
+	px := clampOrd(int(ap.FontScale*fontSizeBasePx+0.5), fontSizeMinPx, fontSizeMaxPx)
+	theme := pick(ap.ThemeMode == "dark" || (ap.ThemeMode != "light" && ap.Preset == AppearancePresetGraphite), "dark", "light")
+	tone := ap.AccentTone
 	if tone == "" {
-		switch {
-		case p.Appearance.PrimaryHex != "":
-			tone = "custom"
-		case p.Appearance.Preset == AppearancePresetSage:
-			tone = "green"
-		case p.Appearance.Preset == AppearancePresetMistBlue:
-			tone = "blue"
-		default:
-			tone = "orange"
-		}
+		tone = pick(ap.PrimaryHex != "", "custom", pick(ap.Preset == AppearancePresetSage, "green", pick(ap.Preset == AppearancePresetMistBlue, "blue", "orange")))
 	}
-	return plugin.HostInfo{HostVersion: core.AppVersion, Theme: theme, ThemeMode: mode, AccentTone: tone, AccentHex: hex, Locale: "zh-CN", FontFamily: p.Appearance.FontFamily, FontSizePx: px, FontScale: p.Appearance.FontScale}
+	return plugin.HostInfo{HostVersion: core.AppVersion, Theme: theme, ThemeMode: ap.ThemeMode, AccentTone: tone, AccentHex: cmp.Or(ap.AccentHex, ap.PrimaryHex), Locale: "zh-CN", FontFamily: ap.FontFamily, FontSizePx: px, FontScale: ap.FontScale}
 }
 func pluginItemTitle(item model.AssetItem) string {
 	if t := strings.TrimSpace(item.Title); t != "" {
@@ -263,12 +227,6 @@ func pluginItemTitle(item model.AssetItem) string {
 	return strings.TrimSuffix(base, path.Ext(base))
 }
 func formatRFC3339(t time.Time) string { return pick(t.IsZero(), "", t.UTC().Format(time.RFC3339)) }
-func pluginSummaryFromItem(item model.AssetItem) plugin.AssetSummary {
-	return plugin.AssetSummary{UID: item.UID, Title: pluginItemTitle(item), Kind: string(item.Kind), Ext: item.Ext, RelativePath: filepath.ToSlash(item.RelativePath), MountUID: item.MountUID, SizeBytes: item.SizeBytes, UpdatedAt: formatRFC3339(item.UpdatedAt)}
-}
-func pluginDetailFromItem(item model.AssetItem) plugin.AssetDetail {
-	return plugin.AssetDetail{UID: item.UID, Title: pluginItemTitle(item), Kind: string(item.Kind), Ext: item.Ext, RelativePath: filepath.ToSlash(item.RelativePath), MountUID: item.MountUID, Note: item.Note, Tags: append([]string(nil), item.Tags...), SizeBytes: item.SizeBytes, CreatedAt: formatRFC3339(item.CreatedAt), UpdatedAt: formatRFC3339(item.UpdatedAt)}
-}
 func (b *pluginHostBackend) SearchAssets(ctx context.Context, req plugin.AssetSearchRequest) (plugin.AssetSearchResult, error) {
 	return callPluginStore(b, ctx, func(a *AppController) (plugin.AssetSearchResult, error) {
 		query := model.ItemQuery{Text: strings.TrimSpace(req.Query)}
@@ -283,10 +241,13 @@ func (b *pluginHostBackend) SearchAssets(ctx context.Context, req plugin.AssetSe
 		limit, offset := min(posOr(req.Limit, 50), 100), max(0, req.Offset)
 		items, total := make([]plugin.AssetSummary, 0, min(limit, len(found))), 0
 		for i := range found {
-			if a.store.IsScreenshotItem(found[i]) || a.store.IsCollectionBoundItem(found[i]) {
+			it := found[i]
+			if a.store.IsScreenshotItem(it) || a.store.IsCollectionBoundItem(it) {
 				continue
 			}
-			when(total >= offset && len(items) < limit, func() { items = append(items, pluginSummaryFromItem(found[i])) })
+			when(total >= offset && len(items) < limit, func() {
+				items = append(items, plugin.AssetSummary{UID: it.UID, Title: pluginItemTitle(it), Kind: string(it.Kind), Ext: it.Ext, RelativePath: filepath.ToSlash(it.RelativePath), MountUID: it.MountUID, SizeBytes: it.SizeBytes, UpdatedAt: formatRFC3339(it.UpdatedAt)})
+			})
 			total++
 		}
 		return plugin.AssetSearchResult{Items: items, Total: total}, nil
@@ -308,7 +269,7 @@ func (b *pluginHostBackend) GetAsset(ctx context.Context, uid string) (plugin.As
 		if err != nil {
 			return plugin.AssetDetail{}, err
 		}
-		return pluginDetailFromItem(item), nil
+		return plugin.AssetDetail{UID: item.UID, Title: pluginItemTitle(item), Kind: string(item.Kind), Ext: item.Ext, RelativePath: filepath.ToSlash(item.RelativePath), MountUID: item.MountUID, Note: item.Note, Tags: append([]string(nil), item.Tags...), SizeBytes: item.SizeBytes, CreatedAt: formatRFC3339(item.CreatedAt), UpdatedAt: formatRFC3339(item.UpdatedAt)}, nil
 	})
 }
 func (b *pluginHostBackend) ReadAssetText(ctx context.Context, uid string) (plugin.AssetTextResult, error) {
@@ -340,18 +301,15 @@ func (b *pluginHostBackend) CreateTextAsset(ctx context.Context, req plugin.Crea
 			return plugin.CreatedAssetResult{}, fmt.Errorf("%w: 目标挂载不存在", plugin.ErrNotFound)
 		}
 		stem := firstNonEmpty(strings.TrimSuffix(req.Name, path.Ext(req.Name)), "未命名文本")
-		content := pick(strings.TrimSpace(req.Content) == "", fmt.Sprintf("# %s\n", stem), req.Content)
-		item, err := a.store.CreateMountMarkdown(mountUID, "", stem, content, nil)
+		item, err := a.store.CreateMountMarkdown(mountUID, "", stem, pick(strings.TrimSpace(req.Content) == "", fmt.Sprintf("# %s\n", stem), req.Content), nil)
 		if err != nil {
 			return plugin.CreatedAssetResult{}, err
 		}
 		stored, ok := a.store.ItemByID(item.ID)
 		stored = pick(ok, stored, item)
-		if pid := strings.TrimSpace(req.PluginID); pid != "" {
-			if mgr := a.currentPluginManager(); mgr != nil {
-				if err := mgr.RecordOwned(pid, stored.UID); err != nil {
-					return plugin.CreatedAssetResult{}, fmt.Errorf("host_unavailable: 登记新建条目归属失败: %w", err)
-				}
+		if pid, mgr := strings.TrimSpace(req.PluginID), a.currentPluginManager(); pid != "" && mgr != nil {
+			if err := mgr.RecordOwned(pid, stored.UID); err != nil {
+				return plugin.CreatedAssetResult{}, fmt.Errorf("host_unavailable: 登记新建条目归属失败: %w", err)
 			}
 		}
 		a.notifyVueStateChanged("plugin:asset-created")
@@ -374,10 +332,7 @@ func (b *pluginHostBackend) UpdateTextAsset(ctx context.Context, req plugin.Upda
 		}
 		updated, snap, err := a.store.SaveEditableTextItem(item.ID, req.Content, libfs.TextFileSnapshot{Size: req.Expected.Size, MtimeNs: mtimeNs, Sha256: strings.TrimSpace(req.Expected.Sha256)})
 		if err != nil {
-			if errors.Is(err, libfs.ErrExternalConflict) {
-				return plugin.UpdatedAssetResult{}, fmt.Errorf("%w: %v", plugin.ErrAssetConflict, err)
-			}
-			return plugin.UpdatedAssetResult{}, err
+			return plugin.UpdatedAssetResult{}, pick(errors.Is(err, libfs.ErrExternalConflict), fmt.Errorf("%w: %v", plugin.ErrAssetConflict, err), err)
 		}
 		a.notifyVueStateChanged("plugin:asset-updated")
 		return plugin.UpdatedAssetResult{UID: updated.UID, SizeBytes: snap.Size, Sha256: snap.Sha256}, nil
@@ -403,10 +358,7 @@ func (b *pluginHostBackend) ResolveMediaFile(route, rawUID string) (string, erro
 		if entry.ThumbPath != "" && snap.ThumbsReal != "" && pluginRegularWithin(snap.ThumbsReal, entry.ThumbPath) {
 			return entry.ThumbPath, nil
 		}
-		if entry.Kind != model.AssetKindImage {
-			return "", errPluginMediaNotFound
-		}
-		return pluginVerifyMediaEntry(snap, entry)
+		return pick(entry.Kind == model.AssetKindImage, func() (string, error) { return pluginVerifyMediaEntry(snap, entry) }, func() (string, error) { return "", errPluginMediaNotFound })()
 	default:
 		return "", errPluginMediaNotFound
 	}
@@ -469,11 +421,11 @@ func (b *pluginHostBackend) OpenSidebarPage(pluginID, pageID string) {
 		a.emitVueEvent(vueOpenPluginPageEvent, map[string]string{"pluginId": pluginID, "pageId": pageID, "page": page})
 	})
 }
-func pluginPermissionsToStrings(in []plugin.Permission) []string {
-	return mapSlice(in, func(p plugin.Permission) string { return string(p) })
-}
 func pluginInfoToDTO(info plugin.PluginInfo, m *plugin.Manifest) facade.PluginInfoDTO {
-	dto := facade.PluginInfoDTO{ID: info.ID, Name: info.Name, Version: info.Version, Description: info.Description, Source: info.Source, Enabled: info.Enabled, NeedsReapproval: info.NeedsReapproval, Permissions: pluginPermissionsToStrings(info.Permissions), GrantedPermissions: pluginPermissionsToStrings(info.GrantedPermissions), LoadError: info.LoadError, Warnings: append([]string(nil), info.Warnings...), SidebarPages: []facade.PluginSidebarPageDTO{}, MountViews: []facade.PluginMountViewDTO{}, InspectorSections: []facade.PluginInspectorSectionDTO{}, NotchEntries: []facade.PluginNotchEntryDTO{}}
+	perms := func(in []plugin.Permission) []string {
+		return mapSlice(in, func(p plugin.Permission) string { return string(p) })
+	}
+	dto := facade.PluginInfoDTO{ID: info.ID, Name: info.Name, Version: info.Version, Description: info.Description, Source: info.Source, Enabled: info.Enabled, NeedsReapproval: info.NeedsReapproval, Permissions: perms(info.Permissions), GrantedPermissions: perms(info.GrantedPermissions), LoadError: info.LoadError, Warnings: append([]string(nil), info.Warnings...), SidebarPages: []facade.PluginSidebarPageDTO{}, MountViews: []facade.PluginMountViewDTO{}, InspectorSections: []facade.PluginInspectorSectionDTO{}, NotchEntries: []facade.PluginNotchEntryDTO{}}
 	if m == nil {
 		return dto
 	}
@@ -508,9 +460,9 @@ func (a *AppController) pluginDTOByID(mgr *plugin.Manager, id string) (facade.Pl
 	return pick(ok, pluginInfoToDTO(info, mgr.ManifestOf(id)), facade.PluginInfoDTO{}), ok
 }
 func (a *AppController) withPluginMgr(fn func(*plugin.Manager) error) error {
-	mgr, err := a.requirePluginManager()
-	if err != nil {
-		return err
+	mgr := a.currentPluginManager()
+	if mgr == nil {
+		return errPluginMgrUninit
 	}
 	return fn(mgr)
 }
@@ -530,9 +482,7 @@ func (a *AppController) facadeEnablePlugin(pluginID string, permissions []string
 	return dto, a.withPluginMgr(func(mgr *plugin.Manager) error {
 		var perms []plugin.Permission
 		for _, p := range permissions {
-			if t := strings.TrimSpace(p); t != "" {
-				perms = append(perms, plugin.Permission(t))
-			}
+			when(strings.TrimSpace(p) != "", func() { perms = append(perms, plugin.Permission(strings.TrimSpace(p))) })
 		}
 		if err := mgr.Enable(pluginID, perms); err != nil {
 			return err
@@ -554,7 +504,17 @@ func (a *AppController) facadeDisablePlugin(pluginID string) (facade.PluginInfoD
 }
 func (a *AppController) facadeUninstallPlugin(pluginID string, removeData bool) error {
 	return a.withPluginMgr(func(mgr *plugin.Manager) error {
-		if err := mgr.Uninstall(pluginID, removeData, a.pluginTrashFn()); err != nil {
+		trashFn := a.pluginTrashOverride
+		if trashFn == nil {
+			trashFn = func(p string) error {
+				if _, err := os.Stat(p); err != nil && os.IsNotExist(err) {
+					return nil
+				}
+				_, err := libfs.MoveToSystemTrash(p)
+				return err
+			}
+		}
+		if err := mgr.Uninstall(pluginID, removeData, trashFn); err != nil {
 			return err
 		}
 		a.hidePluginSlotFor(pluginID)
@@ -606,7 +566,14 @@ func (a *AppController) setPluginSlot(req facade.PluginSlotRequest) {
 		st.Visible = req.Visible && req.Width > 0 && req.Height > 0 && st.PluginID != "" && st.Page != ""
 		st.HiddenSince = pick(st.Visible, time.Time{}, pick(prev.PluginID == st.PluginID && prev.Page == st.Page && !prev.HiddenSince.IsZero(), prev.HiddenSince, now))
 		a.pluginSlot = st
-		a.schedulePluginSlotTimersLocked(a.bumpPluginSlotGenLocked(), now)
+		gen := a.bumpPluginSlotGenLocked()
+		when(!st.Visible && st.PluginID != "" && !st.HiddenSince.IsZero(), func() {
+			el := now.Sub(st.HiddenSince)
+			a.pluginSlotTimers = []func(){
+				a.afterPluginFunc(max(0, pluginSlotBlankAfter-el), func() { a.dispatchPlugin(func() { a.pluginSlotTimerFired(gen, false) }) }),
+				a.afterPluginFunc(max(0, pluginSlotDestroyAfter-el), func() { a.dispatchPlugin(func() { a.pluginSlotTimerFired(gen, true) }) }),
+			}
+		})
 		when(st.Visible && winAlive(a.vueWin) && !a.quitting, func() { wv = a.ensurePluginSlotWebViewLocked(st.PluginID, st.PageID, st.Page) })
 	})
 	when(winAlive(a.vueWin), func() { a.vueWin.Invalidate() })
@@ -617,12 +584,10 @@ func (a *AppController) setPluginSlot(req facade.PluginSlotRequest) {
 	}
 }
 func (a *AppController) hidePluginSlotFor(pluginID string) {
-	defer func() {
-		withLock(&a.pluginSlotMu, func() {
-			when(a.pluginSlotFor == pluginID, func() { a.destroyPluginSlotLocked() })
-			a.releaseEditorLocked(pluginID)
-		})
-	}()
+	defer withLock(&a.pluginSlotMu, func() {
+		when(a.pluginSlotFor == pluginID, a.destroyPluginSlotLocked)
+		a.releaseEditorLocked(pluginID)
+	})
 	st, _ := a.pluginSlotSnapshot()
 	when(st.PluginID != "" && st.PluginID == pluginID, func() {
 		a.setPluginSlot(facade.PluginSlotRequest{PluginID: st.PluginID, PageID: st.PageID, Page: st.Page, ItemID: st.ItemID, MountUID: st.MountUID, X: st.X, Y: st.Y, Width: st.Width, Height: st.Height})
@@ -636,27 +601,17 @@ func (a *AppController) bumpPluginSlotGenLocked() uint64 {
 	a.pluginSlotTimers = nil
 	return a.pluginSlotGen
 }
-func (a *AppController) schedulePluginSlotTimersLocked(gen uint64, now time.Time) {
-	st := a.pluginSlot
-	when(!st.Visible && st.PluginID != "" && !st.HiddenSince.IsZero(), func() {
-		el := now.Sub(st.HiddenSince)
-		a.pluginSlotTimers = []func(){
-			a.afterPluginFunc(max(0, pluginSlotBlankAfter-el), func() { a.dispatchPlugin(func() { a.pluginSlotTimerFired(gen, false) }) }),
-			a.afterPluginFunc(max(0, pluginSlotDestroyAfter-el), func() { a.dispatchPlugin(func() { a.pluginSlotTimerFired(gen, true) }) }),
-		}
-	})
-}
 func (a *AppController) pluginSlotTimerFired(gen uint64, destroy bool) {
 	withLock(&a.pluginSlotMu, func() {
-		if gen != a.pluginSlotGen {
-			return
-		}
-		if a.isBuiltinEditorLocked() {
+		if gen != a.pluginSlotGen || a.isBuiltinEditorLocked() {
 			return
 		}
 		blank, shouldDestroy := pluginSlotRecycleDue(a.pluginSlot, a.pluginClock())
 		when(destroy && shouldDestroy, a.destroyPluginSlotLocked)
-		when(!destroy && blank, a.blankPluginSlotLocked)
+		when(!destroy && blank && wvAlive(a.pluginSlotWV) && a.pluginLoadedURL != "about:blank", func() {
+			when(a.pluginSlotWV.Page() != nil, func() { _ = a.pluginSlotWV.Page().LoadURL("about:blank") })
+			a.pluginLoadedURL = "about:blank"
+		})
 	})
 }
 func (a *AppController) ensurePluginSlotWebViewLocked(pluginID, pageID, pageRel string) *mygo.WebView {
@@ -668,9 +623,7 @@ func (a *AppController) ensurePluginSlotWebViewLocked(pluginID, pageID, pageRel 
 		return a.pluginSlotWV
 	}
 	if a.isBuiltinEditorLocked() {
-		if a.builtinEditors == nil {
-			a.builtinEditors = make(map[string]*mygo.WebView)
-		}
+		when(a.builtinEditors == nil, func() { a.builtinEditors = make(map[string]*mygo.WebView) })
 		a.builtinEditors[a.pluginSlotFor] = a.pluginSlotWV
 		a.pluginSlotWV, a.pluginSlotFor, a.pluginLoadedURL = nil, "", ""
 	} else {
@@ -683,8 +636,7 @@ func (a *AppController) ensurePluginSlotWebViewLocked(pluginID, pageID, pageRel 
 			return cached
 		}
 	}
-	bgColor := pick(a.pluginHostInfo().Theme == "dark", "#090A0D", "#FFFFFF")
-	opts := mygo.WebViewOptions{URL: targetURL, BackgroundColor: bgColor, Page: mygo.PageOptions{Untrusted: true, Session: a.pluginSessionFor(pluginID)}}
+	opts := mygo.WebViewOptions{URL: targetURL, BackgroundColor: pick(a.pluginHostInfo().Theme == "dark", "#090A0D", "#FFFFFF"), Page: mygo.PageOptions{Untrusted: true, Session: a.pluginSessionFor(pluginID)}}
 	if rules := a.compiledPluginRules(); rules != nil {
 		opts.Page.ContentRules = []*mygo.ContentRules{rules}
 	}
@@ -700,26 +652,19 @@ func (a *AppController) ensurePluginSlotWebViewLocked(pluginID, pageID, pageRel 
 	a.pluginSlotWV, a.pluginSlotFor, a.pluginLoadedURL = wv, pluginID, targetURL
 	return wv
 }
-func (a *AppController) blankPluginSlotLocked() {
-	when(wvAlive(a.pluginSlotWV) && a.pluginLoadedURL != "about:blank", func() {
-		when(a.pluginSlotWV.Page() != nil, func() { _ = a.pluginSlotWV.Page().LoadURL("about:blank") })
-		a.pluginLoadedURL = "about:blank"
+func (a *AppController) destroyPluginWVLocked(wv *mygo.WebView) {
+	when(wv != nil, func() {
+		when(wv.Page() != nil, func() { a.ensurePluginPages().Unregister(wv.Page()) })
+		wv.Destroy()
 	})
 }
 func (a *AppController) destroyPluginSlotLocked() {
-	when(a.pluginSlotWV != nil, func() {
-		when(a.pluginSlotWV.Page() != nil, func() { a.ensurePluginPages().Unregister(a.pluginSlotWV.Page()) })
-		a.pluginSlotWV.Destroy()
-		a.pluginSlotWV = nil
-	})
-	a.pluginSlotFor, a.pluginLoadedURL = "", ""
+	a.destroyPluginWVLocked(a.pluginSlotWV)
+	a.pluginSlotWV, a.pluginSlotFor, a.pluginLoadedURL = nil, "", ""
 }
 func editorURL(id string) string {
-	switch id {
-	case plugin.BuiltinDiaryID:
-		return plugin.PluginPageURL(id, "index.html")
-	case plugin.BuiltinQuickNoteID:
-		return plugin.PluginPageURL(id, "board.html")
+	if p, ok := builtinEditorPages[id]; ok {
+		return plugin.PluginPageURL(id, p)
 	}
 	return ""
 }
@@ -729,12 +674,7 @@ func (a *AppController) isBuiltinEditorLocked() bool {
 func (a *AppController) releaseEditorLocked(id string) {
 	wv := a.builtinEditors[id]
 	delete(a.builtinEditors, id)
-	if wvAlive(wv) {
-		if pg := wv.Page(); pg != nil {
-			a.ensurePluginPages().Unregister(pg)
-		}
-		wv.Destroy()
-	}
+	when(wvAlive(wv), func() { a.destroyPluginWVLocked(wv) })
 }
 func (a *AppController) releaseAllSlotsLocked() {
 	a.destroyPluginSlotLocked()
@@ -748,8 +688,7 @@ func (a *AppController) cleanupPluginSlot() {
 func (a *AppController) clearPluginSlotOnRebind() {
 	withLock(&a.pluginSlotMu, func() {
 		a.bumpPluginSlotGenLocked()
-		a.pluginSlot = pluginSlotState{}
-		a.overlayTooltip = facade.OverlayTooltipDTO{}
+		a.pluginSlot, a.overlayTooltip = pluginSlotState{}, facade.OverlayTooltipDTO{}
 		a.releaseAllSlotsLocked()
 	})
 	when(winAlive(a.vueWin), func() { a.vueWin.Invalidate() })
@@ -764,28 +703,20 @@ func (a *AppController) setOverlayToasts(toasts []facade.OverlayToastDTO) {
 	when(winAlive(a.vueWin), func() { a.vueWin.Invalidate() })
 }
 func (a *AppController) overlayToastsSnapshot() []facade.OverlayToastDTO {
-	a.pluginSlotMu.Lock()
-	defer a.pluginSlotMu.Unlock()
-	return slices.Clone(a.overlayToasts)
+	return lockGet(&a.pluginSlotMu, func() []facade.OverlayToastDTO { return slices.Clone(a.overlayToasts) })
 }
 func (a *AppController) setOverlayTooltip(tip facade.OverlayTooltipDTO) {
 	tip.Text = strings.TrimSpace(tip.Text)
-	if !tip.Visible || tip.Text == "" {
-		tip = facade.OverlayTooltipDTO{}
-	}
+	when(!tip.Visible || tip.Text == "", func() { tip = facade.OverlayTooltipDTO{} })
 	withLock(&a.pluginSlotMu, func() { a.overlayTooltip = tip })
 	when(winAlive(a.vueWin), func() { a.vueWin.Invalidate() })
 }
 func (a *AppController) overlayTooltipSnapshot() facade.OverlayTooltipDTO {
-	a.pluginSlotMu.Lock()
-	defer a.pluginSlotMu.Unlock()
-	return a.overlayTooltip
+	return lockGet(&a.pluginSlotMu, func() facade.OverlayTooltipDTO { return a.overlayTooltip })
 }
 func marshalPluginNotify(payload any) json.RawMessage {
-	if data, err := json.Marshal(payload); err == nil {
-		return data
-	}
-	return json.RawMessage("null")
+	raw, err := json.Marshal(payload)
+	return pick(err == nil, json.RawMessage(raw), json.RawMessage("null"))
 }
 func emitToPluginWebView(wv *mygo.WebView, name string, payload any) {
 	if !wvAlive(wv) || wv.Page() == nil {
@@ -822,9 +753,7 @@ func (a *AppController) emitPluginThemeToSlot() {
 			when(wvAlive(cached) && cached != a.pluginSlotWV, func() { targets = append(targets, cached) })
 		}
 	})
-	withLock(&a.miniMu, func() {
-		when(wvAlive(a.pluginMiniWV), func() { targets = append(targets, a.pluginMiniWV) })
-	})
+	withLock(&a.miniMu, func() { when(wvAlive(a.pluginMiniWV), func() { targets = append(targets, a.pluginMiniWV) }) })
 	p := a.pluginThemePayload(st)
 	for _, wv := range targets {
 		emitToPluginWebView(wv, "theme", p)
@@ -849,16 +778,13 @@ func (a *AppController) handleDiaryFileDrop(paths []string, localX, localY float
 		return
 	}
 	go func() {
-		saved := make([]string, 0, len(paths))
-		errs := make([]string, 0)
+		saved, errs := make([]string, 0, len(paths)), make([]string, 0)
 		for _, p := range paths {
-			rel, _, err := mgr.SaveDiaryAssetFile(p)
-			if err != nil {
-				msg := strings.TrimPrefix(err.Error(), "bad_request: ")
-				errs = append(errs, filepath.Base(p)+"："+msg)
-				continue
+			if rel, _, err := mgr.SaveDiaryAssetFile(p); err != nil {
+				errs = append(errs, filepath.Base(p)+"："+strings.TrimPrefix(err.Error(), "bad_request: "))
+			} else {
+				saved = append(saved, rel)
 			}
-			saved = append(saved, rel)
 		}
 		a.dispatchPlugin(func() {
 			st, wv := a.pluginSlotSnapshot()

@@ -261,10 +261,7 @@ func (a *AppController) afterIngest(item *model.AssetItem, fromNotch bool) {
 	}
 	a.invalidateAll()
 	a.notifyVueStateChanged("ingest")
-	a.pumpOCR()
-	a.pumpThumb()
-	a.pumpAISummary()
-	a.pumpEmbeddings()
+	a.pumpAllBackgroundQueues()
 }
 func (a *AppController) toggleNotchPreview() {
 	when(a.notchWin != nil, func() {

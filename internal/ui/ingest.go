@@ -24,16 +24,16 @@ import (
 )
 
 const (
-	ingestBusyIndicatorDelay = 300 * time.Millisecond
-	quitIngestCleanupTimeout = time.Second
+	ingestBusyIndicatorDelay                                         = 300 * time.Millisecond
+	quitIngestCleanupTimeout                                         = time.Second
+	captureWatchDebounce, captureStableWindow, captureSignalFallback = 50 * time.Millisecond, 50 * time.Millisecond, 3 * time.Second
 )
 
 type activeIngestBatch struct {
-	id         uint64
-	batch      *ingest.IngestBatch
-	fromNotch  bool
-	windowDrop bool
-	remaining  int
+	id                    uint64
+	batch                 *ingest.IngestBatch
+	fromNotch, windowDrop bool
+	remaining             int
 }
 
 func (a *AppController) quitDone() <-chan struct{} {
@@ -79,33 +79,7 @@ func (a *AppController) storeInFlightIngestCount() int {
 	if a.ingestInFlightFn != nil {
 		return a.ingestInFlightFn()
 	}
-	if a.store == nil {
-		return 0
-	}
-	return a.store.InFlightIngestCount()
-}
-func (a *AppController) cancelAllStoreIngest() {
-	if a.ingestCancelAllFn != nil {
-		a.ingestCancelAllFn()
-	} else if a.store != nil {
-		a.store.CancelAllIngest()
-	}
-}
-func (a *AppController) waitStoreIngestCleanup(timeout time.Duration) int {
-	if a.ingestWaitCleanupFn != nil {
-		return a.ingestWaitCleanupFn(timeout)
-	}
-	if a.store == nil {
-		return 0
-	}
-	return a.store.WaitIngestCleanup(timeout)
-}
-func (a *AppController) closeStore() {
-	if a.ingestStoreCloseFn != nil {
-		a.ingestStoreCloseFn()
-	} else if a.store != nil {
-		a.store.Close()
-	}
+	return pick(a.store != nil, func() int { return a.store.InFlightIngestCount() }, func() int { return 0 })()
 }
 func (a *AppController) resolveNotchDropMountUID(fromNotch bool) string {
 	if a.store != nil && a.store.IsHubMode() && fromNotch {
@@ -116,33 +90,6 @@ func (a *AppController) resolveNotchDropMountUID(fromNotch bool) string {
 	}
 	return ""
 }
-func (a *AppController) beginFileIngest(paths []string, fromNotch bool) (*ingest.IngestBatch, []*ingest.IngestJob, error) {
-	if a.ingestBeginFilesFn != nil {
-		return a.ingestBeginFilesFn(paths, fromNotch)
-	}
-	if a.store == nil {
-		return nil, nil, errors.New("资产库尚未初始化")
-	}
-	if uid := a.resolveNotchDropMountUID(fromNotch); uid != "" {
-		return a.store.BeginMountFileIngest(uid, paths, fromNotch)
-	}
-	return a.store.BeginFileIngest(paths, fromNotch)
-}
-func (a *AppController) beginImageBytesIngest(data []byte, ext string, fromNotch bool) (*ingest.IngestBatch, *ingest.IngestJob, error) {
-	if a.ingestBeginImgFn != nil {
-		return a.ingestBeginImgFn(data, ext, fromNotch)
-	}
-	if a.store == nil {
-		return nil, nil, errors.New("资产库尚未初始化")
-	}
-	if uid := a.resolveNotchDropMountUID(fromNotch); uid != "" {
-		return a.store.BeginMountImageBytesIngest(uid, data, ext, fromNotch)
-	}
-	return a.store.BeginImageBytesIngest(data, ext, fromNotch)
-}
-func (a *AppController) runIngestJob(job *ingest.IngestJob) (*ingest.PreparedIngest, error) {
-	return pick(a.ingestRunJobFn != nil, a.ingestRunJobFn, ingest.RunIngestJob)(job)
-}
 func (a *AppController) discardPreparedIngest(prep *ingest.PreparedIngest) error {
 	if prep == nil {
 		return nil
@@ -152,15 +99,6 @@ func (a *AppController) discardPreparedIngest(prep *ingest.PreparedIngest) error
 func (a *AppController) abandonIngestJob(job *ingest.IngestJob) {
 	when(job != nil, func() { pick(a.ingestAbandonFn != nil, a.ingestAbandonFn, ingest.AbandonIngestJob)(job) })
 }
-func (a *AppController) commitIngest(ctx context.Context, prep *ingest.PreparedIngest) (model.AssetItem, ingest.CommitOutcome, error) {
-	if a.ingestCommitFn != nil {
-		return a.ingestCommitFn(ctx, prep)
-	}
-	if a.store == nil {
-		return model.AssetItem{}, ingest.CommitRejected, errors.New("资产库尚未初始化")
-	}
-	return a.store.CommitIngest(ctx, prep)
-}
 func (a *AppController) ingestFilesFromDialog(paths []string, fromNotch bool) {
 	a.startFileIngest(paths, fromNotch)
 }
@@ -168,7 +106,23 @@ func (a *AppController) startFileIngest(paths []string, fromNotch bool) {
 	if len(paths) == 0 {
 		return
 	}
-	batch, jobs, err := a.beginFileIngest(paths, fromNotch)
+	var (
+		batch *ingest.IngestBatch
+		jobs  []*ingest.IngestJob
+		err   error
+	)
+	switch {
+	case a.ingestBeginFilesFn != nil:
+		batch, jobs, err = a.ingestBeginFilesFn(paths, fromNotch)
+	case a.store == nil:
+		err = errors.New("资产库尚未初始化")
+	default:
+		if uid := a.resolveNotchDropMountUID(fromNotch); uid != "" {
+			batch, jobs, err = a.store.BeginMountFileIngest(uid, paths, fromNotch)
+		} else {
+			batch, jobs, err = a.store.BeginFileIngest(paths, fromNotch)
+		}
+	}
 	if err != nil {
 		a.reportIngestNotice(model.NoticeError, err.Error(), fromNotch)
 		return
@@ -180,7 +134,23 @@ func (a *AppController) startImageBytesIngest(data []byte, ext string, fromNotch
 		a.reportIngestNotice(model.NoticeInfo, "剪贴板图片内容为空，未创建空白卡片", fromNotch)
 		return
 	}
-	batch, job, err := a.beginImageBytesIngest(data, ext, fromNotch)
+	var (
+		batch *ingest.IngestBatch
+		job   *ingest.IngestJob
+		err   error
+	)
+	switch {
+	case a.ingestBeginImgFn != nil:
+		batch, job, err = a.ingestBeginImgFn(data, ext, fromNotch)
+	case a.store == nil:
+		err = errors.New("资产库尚未初始化")
+	default:
+		if uid := a.resolveNotchDropMountUID(fromNotch); uid != "" {
+			batch, job, err = a.store.BeginMountImageBytesIngest(uid, data, ext, fromNotch)
+		} else {
+			batch, job, err = a.store.BeginImageBytesIngest(data, ext, fromNotch)
+		}
+	}
 	if err != nil {
 		a.reportIngestNotice(model.NoticeError, err.Error(), fromNotch)
 		return
@@ -201,29 +171,26 @@ func (a *AppController) launchIngestBatch(batch *ingest.IngestBatch, jobs []*ing
 	wasEmpty := len(a.activeIngests) == 0
 	a.quitConfirmed = false
 	a.ingestSeq++
-	entry := &activeIngestBatch{id: a.ingestSeq, batch: batch, fromNotch: fromNotch, remaining: max(len(jobs), batch.Total())}
+	entry := &activeIngestBatch{id: a.ingestSeq, batch: batch, fromNotch: fromNotch, windowDrop: windowDrop, remaining: max(len(jobs), batch.Total())}
 	a.activeIngests[entry.id] = entry
-	entry.windowDrop = windowDrop
-	if windowDrop {
-		a.emitVueEvent(vueWorkDropEvent, map[string]string{"begin": fmt.Sprint(entry.id)})
-	}
-	when(wasEmpty, func() { a.ingestBusyGen++; a.scheduleIngestBusyTimer(a.ingestBusyGen) })
+	when(windowDrop, func() { a.emitVueEvent(vueWorkDropEvent, map[string]string{"begin": fmt.Sprint(entry.id)}) })
+	when(wasEmpty, func() {
+		a.ingestBusyGen++
+		gen := a.ingestBusyGen
+		callIf(a.ingestBusyTimerStop)
+		fire := func() {
+			a.dispatchIngestToMain(func() {
+				when(a.ingestBusyGen == gen && len(a.activeIngests) > 0, func() { a.view.SetIngestBusy(true); a.invalidateAll() })
+			})
+		}
+		if a.ingestTimerFn != nil {
+			a.ingestBusyTimerStop = a.ingestTimerFn(ingestBusyIndicatorDelay, fire)
+		} else {
+			t := time.AfterFunc(ingestBusyIndicatorDelay, fire)
+			a.ingestBusyTimerStop = func() { t.Stop() }
+		}
+	})
 	go a.runIngestBatchWorker(entry, jobs)
-}
-func (a *AppController) scheduleIngestBusyTimer(gen uint64) {
-	callIf(a.ingestBusyTimerStop)
-	a.ingestBusyTimerStop = nil
-	fire := func() {
-		a.dispatchIngestToMain(func() {
-			when(a.ingestBusyGen == gen && len(a.activeIngests) > 0, func() { a.view.SetIngestBusy(true); a.invalidateAll() })
-		})
-	}
-	if a.ingestTimerFn != nil {
-		a.ingestBusyTimerStop = a.ingestTimerFn(ingestBusyIndicatorDelay, fire)
-		return
-	}
-	t := time.AfterFunc(ingestBusyIndicatorDelay, fire)
-	a.ingestBusyTimerStop = func() { t.Stop() }
 }
 func (a *AppController) resetIngestBusyUI() {
 	a.ingestBusyGen++
@@ -234,18 +201,21 @@ func (a *AppController) resetIngestBusyUI() {
 func (a *AppController) cancelActiveIngests() {
 	if len(a.activeIngests) == 0 && a.storeInFlightIngestCount() == 0 {
 		a.resetIngestBusyUI()
-		a.invalidateAll()
-		return
+	} else {
+		when(a.view != nil, func() { a.view.MarkIngestCancelRequested() })
+		a.cancelAllActiveAndStoreIngest()
 	}
-	when(a.view != nil, func() { a.view.MarkIngestCancelRequested() })
-	a.cancelAllActiveAndStoreIngest()
 	a.invalidateAll()
 }
 func (a *AppController) cancelAllActiveAndStoreIngest() {
 	for _, entry := range a.activeIngests {
 		when(entry != nil && entry.batch != nil, func() { entry.batch.Cancel() })
 	}
-	a.cancelAllStoreIngest()
+	if a.ingestCancelAllFn != nil {
+		a.ingestCancelAllFn()
+	} else if a.store != nil {
+		a.store.CancelAllIngest()
+	}
 }
 func (a *AppController) decrementBatchRemaining(batchID uint64) {
 	if entry, ok := a.activeIngests[batchID]; ok && entry.remaining > 0 {
@@ -304,7 +274,7 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*i
 					dec()
 					continue
 				}
-				prep, err := a.runIngestJob(job)
+				prep, err := pick(a.ingestRunJobFn != nil, a.ingestRunJobFn, ingest.RunIngestJob)(job)
 				if err != nil {
 					if prep != nil {
 						recordCleanupErr(a.discardPreparedIngest(prep))
@@ -338,7 +308,18 @@ func (a *AppController) runIngestBatchWorker(entry *activeIngestBatch, jobs []*i
 						done <- commitResult{outcome: ingest.CommitRejected, err: context.Canceled}
 						return
 					}
-					item, outcome, commitErr := a.commitIngest(entry.batch.Ctx(), prep)
+					var (
+						item      model.AssetItem
+						outcome   ingest.CommitOutcome
+						commitErr error
+					)
+					if a.ingestCommitFn != nil {
+						item, outcome, commitErr = a.ingestCommitFn(entry.batch.Ctx(), prep)
+					} else if a.store == nil {
+						outcome, commitErr = ingest.CommitRejected, errors.New("资产库尚未初始化")
+					} else {
+						item, outcome, commitErr = a.store.CommitIngest(entry.batch.Ctx(), prep)
+					}
 					a.decrementBatchRemaining(entry.id)
 					when(commitErr == nil && outcome == ingest.CommitInserted, func() {
 						a.afterIngest(&item, entry.fromNotch)
@@ -419,9 +400,9 @@ func (a *AppController) finishIngestBatchOnMain(entry *activeIngestBatch, firstI
 		a.view.ApplyNotice(model.Notice{Channel: model.NoticeChannelMain, Kind: kind, Text: msg})
 		a.notifyVueNotice(msg)
 	}
-	if entry.windowDrop {
+	when(entry.windowDrop, func() {
 		a.emitVueEvent(vueWorkDropEvent, map[string]string{"end": fmt.Sprint(entry.id), "ids": strings.Join(submittedIDs, ","), "message": msg})
-	}
+	})
 	a.notifyDuplicatesFound(submittedIDs)
 	a.syncNotchWindowBounds()
 	a.notifyVueStateChanged("ingest")
@@ -479,10 +460,20 @@ func (a *AppController) finalizeQuit(waitCleanup bool) {
 	a.restoreCaptureOnQuit()
 	a.flushPreferences()
 	a.stopBridgeServer()
-	when(waitCleanup, func() { a.waitStoreIngestCleanup(quitIngestCleanupTimeout) })
+	when(waitCleanup, func() {
+		if a.ingestWaitCleanupFn != nil {
+			a.ingestWaitCleanupFn(quitIngestCleanupTimeout)
+		} else if a.store != nil {
+			a.store.WaitIngestCleanup(quitIngestCleanupTimeout)
+		}
+	})
 	a.stopAllFileWatchers()
 	a.closeOCRPool()
-	a.closeStore()
+	if a.ingestStoreCloseFn != nil {
+		a.ingestStoreCloseFn()
+	} else if a.store != nil {
+		a.store.Close()
+	}
 }
 func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 	if e != nil && e.SessionEnding {
@@ -496,7 +487,12 @@ func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 		}
 		a.quitPromptOpen = true
 		go func(count int) {
-			confirmed := a.promptQuitWithInFlight(count)
+			confirmed := false
+			if a.confirmQuitFn != nil {
+				confirmed = a.confirmQuitFn(count)
+			} else if res, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: a.vueWin, Type: mygo.MessageWarning, Title: "仍有素材正在收容", Message: fmt.Sprintf("还有 %d 项在收容，仍要退出吗？", count), Detail: "立即退出会取消尚未完成的收容并清理临时文件。", Buttons: []string{"继续收容", "退出"}, DefaultButton: 0, CancelButton: 0, DestructiveButtons: []int{1}}); err == nil {
+				confirmed = res.Button == 1
+			}
 			a.dispatchIngestToMain(func() {
 				a.quitPromptOpen = false
 				when(confirmed, func() { a.quitConfirmed = true; a.triggerAppQuit() })
@@ -507,19 +503,7 @@ func (a *AppController) handleBeforeQuit(e *mygo.QuitEvent) {
 	a.quitConfirmed = false
 	a.finalizeQuit(true)
 }
-func (a *AppController) promptQuitWithInFlight(inFlight int) bool {
-	if a.confirmQuitFn != nil {
-		return a.confirmQuitFn(inFlight)
-	}
-	res, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: a.vueWin, Type: mygo.MessageWarning, Title: "仍有素材正在收容", Message: fmt.Sprintf("还有 %d 项在收容，仍要退出吗？", inFlight), Detail: "立即退出会取消尚未完成的收容并清理临时文件。", Buttons: []string{"继续收容", "退出"}, DefaultButton: 0, CancelButton: 0, DestructiveButtons: []int{1}})
-	return err == nil && res.Button == 1
-}
 func (a *AppController) triggerAppQuit() { pick(a.appQuitFn != nil, a.appQuitFn, mygo.App.Quit)() }
-
-const (
-	captureWatchDebounce, captureStableWindow, captureSignalFallback = 50 * time.Millisecond, 50 * time.Millisecond, 3 * time.Second
-)
-
 func (a *AppController) captureWired() bool {
 	return a != nil && (a.captureWiringEnabled || a.captureMgrOverride != nil || a.capturePrefsBackend != nil || a.captureChecker != nil || strings.TrimSpace(a.captureLockPath) != "")
 }
@@ -545,7 +529,7 @@ func (a *AppController) captureManager() *capture.Manager {
 			}
 			lockPath = p
 		}
-		mgr, err := capture.NewManager(capture.ManagerOptions{Backend: backend, Checker: checker, LockPath: lockPath, PID: os.Getpid(), PIDAlive: capture.OSPIDAlive, OursPath: a.screenshotsTargetDirLocked0(), AppVersion: firstNonEmpty(a.captureVersion, core.AppVersion)})
+		mgr, err := capture.NewManager(capture.ManagerOptions{Backend: backend, Checker: checker, LockPath: lockPath, PID: os.Getpid(), PIDAlive: capture.OSPIDAlive, OursPath: a.screenshotsTargetDir(), AppVersion: firstNonEmpty(a.captureVersion, core.AppVersion)})
 		if err != nil {
 			log.Printf("assetry/capture: 创建截屏接管管理器失败: %v", err)
 			return nil
@@ -554,7 +538,7 @@ func (a *AppController) captureManager() *capture.Manager {
 		return mgr
 	})
 }
-func (a *AppController) screenshotsTargetDirLocked0() string {
+func (a *AppController) screenshotsTargetDir() string {
 	if a == nil || a.store == nil {
 		return ""
 	}
@@ -566,7 +550,6 @@ func (a *AppController) screenshotsTargetDirLocked0() string {
 	}
 	return ""
 }
-func (a *AppController) screenshotsTargetDir() string { return a.screenshotsTargetDirLocked0() }
 func (a *AppController) setCaptureConflict(kind, msg, p string) {
 	withLock(&a.captureMu, func() { a.captureConflictKind, a.captureConflictMsg, a.captureConflictPath = kind, msg, p })
 	when(kind != "" && a.view != nil, func() { a.view.MainBannerToast = msg })
@@ -580,6 +563,15 @@ func (a *AppController) retargetIfActive(mgr *capture.Manager) {
 			if err := mgr.Retarget(target); err != nil {
 				log.Printf("assetry/capture: 更新截屏接管目标失败: %v", err)
 			}
+		}
+	}
+}
+func (a *AppController) restoreCaptureMgr(errLabel string, skipNoTakeover bool) {
+	if mgr := a.captureManager(); mgr != nil {
+		if res, err := mgr.Restore(); err != nil {
+			log.Printf("assetry/capture: %s: %v", errLabel, err)
+		} else if !skipNoTakeover || res.Outcome != capture.RestoreOutcomeNoTakeover {
+			log.Printf("assetry/capture: %s", res.Message)
 		}
 	}
 }
@@ -634,26 +626,13 @@ func (a *AppController) startCaptureTakeover(confirmCustom bool) facade.CaptureS
 }
 func (a *AppController) stopCaptureTakeover(restore bool) {
 	a.stopCaptureWatcherOnly()
-	if mgr := a.captureManager(); mgr != nil && restore {
-		if res, err := mgr.Restore(); err != nil {
-			log.Printf("assetry/capture: 还原系统截图位置失败: %v", err)
-		} else {
-			log.Printf("assetry/capture: %s", res.Message)
-		}
-	}
+	when(restore, func() { a.restoreCaptureMgr("还原系统截图位置失败", false) })
 }
 func (a *AppController) restoreCaptureOnQuit() {
-	if !a.captureWired() {
-		return
-	}
-	a.stopCaptureWatcherOnly()
-	if mgr := a.captureManager(); mgr != nil {
-		if res, err := mgr.Restore(); err != nil {
-			log.Printf("assetry/capture: 退出时还原系统截图位置失败: %v", err)
-		} else if res.Outcome != capture.RestoreOutcomeNoTakeover {
-			log.Printf("assetry/capture: %s", res.Message)
-		}
-	}
+	when(a.captureWired(), func() {
+		a.stopCaptureWatcherOnly()
+		a.restoreCaptureMgr("退出时还原系统截图位置失败", true)
+	})
 }
 func (a *AppController) retargetCaptureAfterHubMigrate() {
 	mgr := a.captureManager()
@@ -692,7 +671,11 @@ func (a *AppController) ensureCaptureWatcher() {
 	if lockGet(&a.captureMu, func() bool { return a.captureWatcher != nil }) {
 		return
 	}
-	root := firstNonEmpty(a.screenshotsTargetDir(), a.captureManagerOursPath())
+	ours := ""
+	if mgr := a.captureManager(); mgr != nil {
+		ours = mgr.OursPath()
+	}
+	root := firstNonEmpty(a.screenshotsTargetDir(), ours)
 	if root == "" {
 		return
 	}
@@ -728,22 +711,15 @@ func (a *AppController) ensureCaptureWatcher() {
 	}
 	go a.monitorCaptureWatcher(ctx, watcher, root)
 }
-func (a *AppController) captureManagerOursPath() string {
-	if mgr := a.captureManager(); mgr != nil {
-		return mgr.OursPath()
-	}
-	return ""
-}
 func (a *AppController) stopCaptureWatcherOnly() {
 	var (
 		watcher *mygo.FileWatcher
 		cancel  context.CancelFunc
 	)
 	withLock(&a.captureMu, func() {
-		watcher, cancel = a.captureWatcher, a.captureWatchCancel
-		a.captureWatcher, a.captureWatchCancel = nil, nil
+		watcher, cancel, a.captureWatcher, a.captureWatchCancel = a.captureWatcher, a.captureWatchCancel, nil, nil
 	})
-	when(cancel != nil, func() { cancel() })
+	callIf(cancel)
 	when(watcher != nil, func() { _ = watcher.Close() })
 }
 func (a *AppController) monitorCaptureWatcher(ctx context.Context, watcher *mygo.FileWatcher, root string) {
@@ -838,13 +814,7 @@ func (a *AppController) installCaptureSignalHandler(ch chan os.Signal) {
 	when(ch == nil, func() { ch = make(chan os.Signal, 1); signal.Notify(ch, os.Interrupt, syscall.SIGTERM) })
 	go func() {
 		<-ch
-		if mgr := a.captureManager(); mgr != nil {
-			if res, err := mgr.Restore(); err != nil {
-				log.Printf("assetry/capture: 信号退出还原失败: %v", err)
-			} else if res.Outcome != capture.RestoreOutcomeNoTakeover {
-				log.Printf("assetry/capture: %s", res.Message)
-			}
-		}
+		a.restoreCaptureMgr("信号退出还原失败", true)
 		a.runOnMainSafe(a.captureDispatch, a.triggerAppQuit)
 		when(a.captureDispatch == nil && a.appQuitFn == nil, func() { time.AfterFunc(captureSignalFallback, func() { os.Exit(0) }) })
 	}()

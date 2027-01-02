@@ -328,6 +328,9 @@ func (s *LibraryStore) finishPreparedCommit(p *ingest.PreparedIngest, saved mode
 	if p.Job != nil {
 		p.Job.Finish()
 	}
+	s.prependSavedItem(saved)
+}
+func (s *LibraryStore) prependSavedItem(saved model.AssetItem) {
 	s.bumpItemRevision(saved.ID)
 	s.baseItems = append([]model.AssetItem{saved}, s.baseItems...)
 	s.invalidateSearchCache()
@@ -335,7 +338,7 @@ func (s *LibraryStore) finishPreparedCommit(p *ingest.PreparedIngest, saved mode
 		s.EnqueueNewCollectionAISummary([]string{saved.ID})
 	}
 }
-func (s *LibraryStore) BeginExternalMediaTicket(ctx context.Context) (*ingest.IngestTicket, error) {
+func (s *LibraryStore) beginExternalTicket(ctx context.Context, collection bool) (*ingest.IngestTicket, error) {
 	if s == nil {
 		return nil, model.ExternalErrorf(model.ExternalErrorUnmounted, "尚未挂载资产库：请先在 AsseTry 桌面端选择或打开库文件夹")
 	}
@@ -353,7 +356,16 @@ func (s *LibraryStore) BeginExternalMediaTicket(ctx context.Context) (*ingest.In
 		}
 		return nil, model.ExternalErrorf(model.ExternalErrorDatabase, "%s", err.Error())
 	}
-	if s.hubMode {
+	if !s.hubMode {
+		return ticket, nil
+	}
+	if collection {
+		coll, ok := s.CollectionsMount()
+		if !ok || coll.State != model.MountStateOnline || !coll.Capability.CanWrite() {
+			return nil, model.ExternalErrorf(model.ExternalErrorReadOnly, "内置收藏夹媒体目录不可用或只读，无法保存外部图片")
+		}
+		ticket.MountID, ticket.MountUID, ticket.MountRoot, ticket.Space, ticket.DefaultTier = coll.ID, coll.UID, coll.RootPath, model.ItemSpaceCollection, ""
+	} else {
 		inbox, err := s.hubInboxIngestMount()
 		if err != nil {
 			return nil, model.ExternalErrorf(model.ExternalErrorReadOnly, "「全部」目录不可用或只读，无法保存网页媒体")
@@ -362,32 +374,11 @@ func (s *LibraryStore) BeginExternalMediaTicket(ctx context.Context) (*ingest.In
 	}
 	return ticket, nil
 }
+func (s *LibraryStore) BeginExternalMediaTicket(ctx context.Context) (*ingest.IngestTicket, error) {
+	return s.beginExternalTicket(ctx, false)
+}
 func (s *LibraryStore) BeginExternalImageTicket(ctx context.Context) (*ingest.IngestTicket, error) {
-	if s == nil {
-		return nil, model.ExternalErrorf(model.ExternalErrorUnmounted, "尚未挂载资产库：请先在 AsseTry 桌面端选择或打开库文件夹")
-	}
-	if ctx != nil && ctx.Err() != nil {
-		return nil, model.ExternalErrorf(model.ExternalErrorDatabase, "本次收容已取消：%v", ctx.Err())
-	}
-	if err := s.requireExternalWritable(); err != nil {
-		return nil, err
-	}
-	ticket, err := s.beginIngestTicket(false, "资产库处于只读保护状态，无法写入新条目")
-	if err != nil {
-		var externalErr *model.ExternalError
-		if errors.As(err, &externalErr) {
-			return nil, err
-		}
-		return nil, model.ExternalErrorf(model.ExternalErrorDatabase, "%s", err.Error())
-	}
-	if s.hubMode {
-		coll, ok := s.CollectionsMount()
-		if !ok || coll.State != model.MountStateOnline || !coll.Capability.CanWrite() {
-			return nil, model.ExternalErrorf(model.ExternalErrorReadOnly, "内置收藏夹媒体目录不可用或只读，无法保存外部图片")
-		}
-		ticket.MountID, ticket.MountUID, ticket.MountRoot, ticket.Space, ticket.DefaultTier = coll.ID, coll.UID, coll.RootPath, model.ItemSpaceCollection, ""
-	}
-	return ticket, nil
+	return s.beginExternalTicket(ctx, true)
 }
 func (s *LibraryStore) externalCommitGuard(ctx context.Context, ticket *ingest.IngestTicket) error {
 	switch {
@@ -568,26 +559,21 @@ func (s *LibraryStore) insertExternalClipTextOrLink(ctx context.Context, in mode
 	pageURL, sourceURL := must(ingest.NormalizeExternalHTTPURL(in.URL)), must(ingest.NormalizeExternalHTTPURL(in.SourceURL))
 	now, urlColumn := s.nowFn(), firstNonEmpty(sourceURL, pageURL)
 	var item model.AssetItem
-	var body, title string
+	var body, title, externalID, posterURL, mediaType string
 	if kind == "link" {
 		if pageURL == "" {
 			return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorInvalidInput, "链接条目缺少 url")
 		}
-		posterURL := ""
 		if rawPoster := trim(in.PosterURL); rawPoster != "" {
 			if normalized, pErr := ingest.NormalizeExternalHTTPURL(rawPoster); pErr == nil {
 				posterURL = normalized
 			}
 		}
-		mediaType := strings.ToLower(trim(in.MediaType))
+		mediaType = strings.ToLower(trim(in.MediaType))
 		in.Kind, in.URL, in.SourceURL = "link", pageURL, urlColumn
-		externalID := ""
 		if in.Destination == "collection" {
-			externalID = ingest.ClipLinkExternalID(in)
-			if externalID != "" {
-				existingID, lookupErr := s.ReuseBrowserClip(ctx, in)
-				check(lookupErr)
-				if existingID != "" {
+			if externalID = ingest.ClipLinkExternalID(in); externalID != "" {
+				if existingID := must(s.ReuseBrowserClip(ctx, in)); existingID != "" {
 					existing, found := s.ItemByID(existingID)
 					if !found {
 						return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorDatabase, "已存在的收藏链接条目读取失败")
@@ -597,64 +583,37 @@ func (s *LibraryStore) insertExternalClipTextOrLink(ctx context.Context, in mode
 			}
 		}
 		title = firstNonEmpty(ingest.CleanExternalTitle(in.Title), ingest.CleanExternalTitle(pageURL))
-		thumbStatus := model.OCRStatusNotApplicable
-		if posterURL != "" {
-			thumbStatus = model.OCRStatusPending
-		}
-		item = model.AssetItem{Title: title, Kind: model.AssetKindLink, Note: in.Note, SourceURL: urlColumn, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.38, CreatedAt: now, UpdatedAt: now, ThumbStatus: thumbStatus}
-		item.Tags = ingest.NormalizeExternalTags(in.Tags)
-		if in.Destination == "asset" {
-			item.Space = model.ItemSpaceMount
-		}
-		if in.Destination == "collection" {
-			item.Space = model.ItemSpaceCollection
-		}
-		rec, metaMap := ingest.ItemRecordFor(item, "", "", title, "", nil, "", urlColumn, body), map[string]any{"kind": kind, "url": pageURL, "source_url": sourceURL, "title": title}
-		if posterURL != "" {
-			metaMap["poster_url"] = posterURL
-		}
-		if mediaType != "" {
-			metaMap["media_type"] = mediaType
-		}
-		meta := must(model.EncodeExternalMeta(metaMap))
-		saved, err = s.insertExternalRecordContext(ctx, rec, model.ExternalSourceBrowserClip, externalID, meta)
-		if err != nil && externalID != "" && schema.IsSQLiteUniqueConstraint(err, "items.external_source") {
-			if existingID, lookupErr := s.ReuseBrowserClip(ctx, in); lookupErr == nil && existingID != "" {
-				if existing, found := s.ItemByID(existingID); found {
-					return existing, nil
-				}
-			}
-		}
-		check(err)
-		s.notifyMain(model.NoticeInfo, "已从浏览器收容："+saved.Title)
-		return saved, nil
+		item = model.AssetItem{Title: title, Kind: model.AssetKindLink, Note: in.Note, SourceURL: urlColumn, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.38, CreatedAt: now, UpdatedAt: now, ThumbStatus: pick(posterURL != "", model.OCRStatusPending, model.OCRStatusNotApplicable)}
 	} else {
-		body = trim(in.Body)
-		if body == "" {
+		if body = trim(in.Body); body == "" {
 			return model.AssetItem{}, model.ExternalErrorf(model.ExternalErrorInvalidInput, "笔记片段缺少正文")
 		}
 		if title = ingest.CleanExternalTitle(in.Title); title == "" {
-			firstLine := body
-			if idx := strings.IndexAny(body, "\r\n"); idx >= 0 {
-				firstLine = trim(body[:idx])
-			}
-			title = model.TruncateRunes(ingest.FilenameSafeText(firstLine), 28)
+			firstLine, _, _ := strings.Cut(body, "\n")
+			title = model.TruncateRunes(ingest.FilenameSafeText(trim(strings.TrimSuffix(firstLine, "\r"))), 28)
 		}
 		title = model.TruncateRunes(title, 120)
-		item = model.AssetItem{Title: title, Kind: model.AssetKindNote, Note: in.Note, SourceURL: urlColumn, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.18, BodyRuneCount: utf8.RuneCountInString(body), BodyBytes: len(body), CreatedAt: now, UpdatedAt: now, ThumbStatus: model.OCRStatusNotApplicable}
+		item = model.AssetItem{Title: title, Kind: model.AssetKindNote, Note: pick(in.Destination != "", body, in.Note), SourceURL: urlColumn, OCR: model.OCRStatus{Kind: model.OCRStatusNotApplicable}, AspectRatio: 1.18, BodyRuneCount: utf8.RuneCountInString(body), BodyBytes: len(body), CreatedAt: now, UpdatedAt: now, ThumbStatus: model.OCRStatusNotApplicable}
 	}
 	item.Tags = ingest.NormalizeExternalTags(in.Tags)
-	if in.Destination == "asset" {
+	switch in.Destination {
+	case "asset":
 		item.Space = model.ItemSpaceMount
-	}
-	if in.Destination == "collection" {
+	case "collection":
 		item.Space = model.ItemSpaceCollection
 	}
-	if kind == "note" && in.Destination != "" {
-		item.Note = body
+	metaMap := map[string]any{"kind": kind, "url": pageURL, "source_url": sourceURL, "title": title}
+	setOrDel(metaMap, "poster_url", posterURL)
+	setOrDel(metaMap, "media_type", mediaType)
+	saved, err = s.insertExternalRecordContext(ctx, ingest.ItemRecordFor(item, "", "", title, "", nil, "", urlColumn, body), model.ExternalSourceBrowserClip, externalID, must(model.EncodeExternalMeta(metaMap)))
+	if err != nil && externalID != "" && schema.IsSQLiteUniqueConstraint(err, "items.external_source") {
+		if existingID, lookupErr := s.ReuseBrowserClip(ctx, in); lookupErr == nil && existingID != "" {
+			if existing, found := s.ItemByID(existingID); found {
+				return existing, nil
+			}
+		}
 	}
-	rec, meta := ingest.ItemRecordFor(item, "", "", title, "", nil, "", urlColumn, body), must(model.EncodeExternalMeta(map[string]any{"kind": kind, "url": pageURL, "source_url": sourceURL, "title": title}))
-	saved = must(s.insertExternalRecordContext(ctx, rec, model.ExternalSourceBrowserClip, "", meta))
+	check(err)
 	s.notifyMain(model.NoticeInfo, "已从浏览器收容："+saved.Title)
 	return saved, nil
 }
@@ -923,9 +882,7 @@ func (s *LibraryStore) storeExternalImage(in externalImageWrite) (model.AssetIte
 	return saved, nil
 }
 func (s *LibraryStore) insertExternalRecord(rec ingest.ItemRecord, source, externalID, metaJSON string) (model.AssetItem, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), ingestCommitTimeout)
-	defer cancel()
-	return s.insertExternalRecordContext(ctx, rec, source, externalID, metaJSON)
+	return s.insertExternalRecordContext(context.Background(), rec, source, externalID, metaJSON)
 }
 func (s *LibraryStore) insertExternalRecordContext(ctx context.Context, rec ingest.ItemRecord, source, externalID, metaJSON string) (model.AssetItem, error) {
 	if s.db == nil {
@@ -951,12 +908,7 @@ func (s *LibraryStore) insertExternalRecordContext(ctx context.Context, rec inge
 	if err != nil {
 		return model.AssetItem{}, err
 	}
-	s.bumpItemRevision(saved.ID)
-	s.baseItems = append([]model.AssetItem{saved}, s.baseItems...)
-	s.invalidateSearchCache()
-	if model.IsCollectionItem(saved) {
-		s.EnqueueNewCollectionAISummary([]string{saved.ID})
-	}
+	s.prependSavedItem(saved)
 	return saved, nil
 }
 func (d *dbStore) insertExternalItem(ctx context.Context, rec ingest.ItemRecord, source, externalID, metaJSON string) (model.AssetItem, error) {
@@ -1173,27 +1125,19 @@ func (s *LibraryStore) syncExternalXItem(item model.ExternalSyncItem, batch mode
 			return externalOutcomeFailed, "", err
 		}
 		return externalOutcomeInserted, "", nil
-	case "link":
-		return s.insertExternalBuilt(source, externalID, func() (ingest.ItemRecord, string, error) {
-			return ingest.BuildExternalXLinkRecord(item, batch, source, tags, s.nowFn())
-		})
-	case "note":
-		return s.insertExternalBuilt(source, externalID, func() (ingest.ItemRecord, string, error) {
-			return ingest.BuildExternalXNoteRecord(item, batch, source, tags, s.nowFn())
-		})
+	case "link", "note":
+		build := pick(strings.EqualFold(trim(item.Kind), "link"), ingest.BuildExternalXLinkRecord, ingest.BuildExternalXNoteRecord)
+		rec, meta, err := build(item, batch, source, tags, s.nowFn())
+		if err != nil {
+			return externalOutcomeFailed, err.Error(), nil
+		}
+		if _, err := s.insertExternalRecord(rec, source, externalID, meta); err != nil {
+			return externalOutcomeFailed, "", err
+		}
+		return externalOutcomeInserted, "", nil
 	default:
 		return externalOutcomeFailed, fmt.Sprintf("不支持的条目类型: %q（只支持 image / link / note）", item.Kind), nil
 	}
-}
-func (s *LibraryStore) insertExternalBuilt(source, externalID string, build func() (ingest.ItemRecord, string, error)) (externalSyncOutcome, string, error) {
-	rec, meta, err := build()
-	if err != nil {
-		return externalOutcomeFailed, err.Error(), nil
-	}
-	if _, err := s.insertExternalRecord(rec, source, externalID, meta); err != nil {
-		return externalOutcomeFailed, "", err
-	}
-	return externalOutcomeInserted, "", nil
 }
 
 type existingExternalItem struct {

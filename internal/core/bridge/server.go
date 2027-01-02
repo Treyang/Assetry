@@ -1282,4 +1282,3 @@ func checkf(err error, format string, args ...any) {
 		panic(tryErr{fmt.Errorf(format+": %w", append(args, err)...)})
 	}
 }
-func must[T any](v T, err error) T { check(err); return v }

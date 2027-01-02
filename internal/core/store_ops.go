@@ -539,12 +539,7 @@ func (s *LibraryStore) insertItemRecordContext(ctx context.Context, rec ingest.I
 	if err != nil {
 		return model.AssetItem{}, err
 	}
-	s.bumpItemRevision(saved.ID)
-	s.baseItems = append([]model.AssetItem{saved}, s.baseItems...)
-	s.invalidateSearchCache()
-	if model.IsCollectionItem(saved) {
-		s.EnqueueNewCollectionAISummary([]string{saved.ID})
-	}
+	s.prependSavedItem(saved)
 	return saved, nil
 }
 func (s *LibraryStore) buildFileItemForDB(path, base, ext string, kind model.AssetKind, title string, info os.FileInfo) (model.AssetItem, error) {

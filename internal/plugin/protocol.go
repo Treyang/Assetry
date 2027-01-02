@@ -177,6 +177,14 @@ func writePluginJSON(w http.ResponseWriter, status int, payload any) {
 	w.WriteHeader(status)
 	_, _ = w.Write(data)
 }
+func writePluginAsset(w http.ResponseWriter, r *http.Request, mime string, data []byte) {
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Cache-Control", "private, max-age=60")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(data)
+	}
+}
 func serveRegularFile(w http.ResponseWriter, r *http.Request, target, mime, notFoundMsg string, checkDangerous bool) *httpErr {
 	f, err := os.Open(target)
 	if err != nil {
@@ -259,12 +267,7 @@ func (h *Handler) serveStatic(w http.ResponseWriter, r *http.Request, pluginID s
 		if err != nil || info.IsDir() || err2 != nil {
 			return errResNotFound
 		}
-		w.Header().Set("Content-Type", mime)
-		w.Header().Set("Cache-Control", "private, max-age=60")
-		w.WriteHeader(http.StatusOK)
-		if r.Method != http.MethodHead {
-			_, _ = w.Write(data)
-		}
+		writePluginAsset(w, r, mime, data)
 		return nil
 	}
 	if pluginID == BuiltinQuickNoteID || pluginID == BuiltinDiaryID {
@@ -280,12 +283,7 @@ func (h *Handler) serveStatic(w http.ResponseWriter, r *http.Request, pluginID s
 				return &httpErr{http.StatusForbidden, CodePermissionDenied, err.Error()}
 			}
 		}
-		w.Header().Set("Content-Type", mime)
-		w.Header().Set("Cache-Control", "private, max-age=60")
-		w.WriteHeader(http.StatusOK)
-		if r.Method != http.MethodHead {
-			_, _ = w.Write(data)
-		}
+		writePluginAsset(w, r, mime, data)
 		return nil
 	}
 	root := h.manager.PluginDir(pluginID)

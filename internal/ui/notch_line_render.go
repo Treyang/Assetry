@@ -36,6 +36,9 @@ func boolFloat(b bool) float32 { return pick(b, float32(1), float32(0)) }
 func styleGlassCard(el ui.Element, r float32, dark bool) ui.Element {
 	return el.Radius(r).Background(cardGlassFill(dark)).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark))
 }
+func styleGlassNative(el ui.Element, r float32, dark bool) ui.Element {
+	return el.Radius(r).Material(glass.Glass{Native: true}).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark))
+}
 func drawTendederoRope(p *ui.Painter, r ui.Rect) {
 	sag := LineRopeSag(r.W)
 	build := func(dy float32) *ui.Path {
@@ -128,7 +131,7 @@ func (a *AppController) renderEmptyLineGlassHint(c *ui.Context, dark bool, scree
 	w, h, x, y := float32(256), float32(32), (screenW-256)/2, LineRopeY(screenW/2, screenW)+22
 	*hits = append(*hits, LineRect{x, y, w, h})
 	_, sub := glassTextColors(dark)
-	ui.Box(c.Key("tendedero-empty-hint")).Absolute().Left(x).Top(y).Size(w, h).Radius(16).Center().Material(glass.Glass{Native: true}).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).Shadow(0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.14)).Children(func() {
+	styleGlassNative(ui.Box(c.Key("tendedero-empty-hint")).Absolute().Left(x).Top(y).Size(w, h).Center(), 16, dark).Shadow(0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.14)).Children(func() {
 		ui.Text(c, "截屏或拖入文件，就会挂在这里").FontSize(12).FontWeight(500).TextColor(sub).NoWrap()
 	})
 }
@@ -136,7 +139,7 @@ func (a *AppController) renderDisconnectedGlassCapsule(c *ui.Context, dark bool,
 	w, h, x, y := float32(390), float32(46), (screenW-390)/2, LineRopeY(screenW/2, screenW)+20
 	*hits = append(*hits, LineRect{x, y, w, h})
 	fg, sub := glassTextColors(dark)
-	ui.Row(c.Key("tendedero-disconnected")).Absolute().Left(x).Top(y).Size(w, h).Padding(0, 14).Gap(10).AlignItems(ui.Center).Radius(23).Material(glass.Glass{Native: true}).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).Shadow(0, 6, 16, 0, ui.RGBA(0, 0, 0, 0.20)).Children(func() {
+	styleGlassNative(ui.Row(c.Key("tendedero-disconnected")).Absolute().Left(x).Top(y).Size(w, h).Padding(0, 14).Gap(10).AlignItems(ui.Center), 23, dark).Shadow(0, 6, 16, 0, ui.RGBA(0, 0, 0, 0.20)).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 			ui.Text(c, "数据目录暂时失联").FontSize(11.5).Bold().TextColor(fg).NoWrap()
 			ui.Text(c, a.store.DisconnectedPathText).FontSize(10).TextColor(sub).SingleLine().Ellipsis("…")
@@ -481,37 +484,24 @@ func drawBuiltinEntryGlyph(p *ui.Painter, r ui.Rect, name string, col ui.Color) 
 		p.Line(cx-s*0.55, cy-s*0.3, cx+s*0.55, cy-s*0.3, 1.2, col)
 		p.Line(cx-s*0.55, cy+s*0.35, cx+s*0.35, cy+s*0.35, 1.2, col)
 	case "quicknote":
-		path := &ui.Path{}
-		path.MoveTo(cx-s*0.7, cy+s*0.7)
-		path.LineTo(cx+s*0.65, cy-s*0.65)
-		p.StrokePath(path, 1.8, col)
+		p.Line(cx-s*0.7, cy+s*0.7, cx+s*0.65, cy-s*0.65, 1.8, col)
 		p.Fill(ui.Rect{cx - s*0.95, cy + s*0.45, 3, 3}, col, 1.5)
 	case "search":
 		cr := s * 0.8
 		p.Stroke(ui.Rect{cx - s*0.95, cy - s*0.95, cr * 2, cr * 2}, col, cr, 1.5)
-		h := &ui.Path{}
-		h.MoveTo(cx+s*0.35, cy+s*0.35)
-		h.LineTo(cx+s*0.95, cy+s*0.95)
-		p.StrokePath(h, 1.6, col)
+		p.Line(cx+s*0.35, cy+s*0.35, cx+s*0.95, cy+s*0.95, 1.6, col)
 	}
 }
 func drawCornerGlyph(p *ui.Painter, r ui.Rect, unpin, dark bool) {
 	col, cx, cy := pick(dark, ui.Hex("#F5F5F7"), ui.Hex("#1D1D1F")), r.X+r.W/2, r.Y+r.H/2
 	if unpin {
 		p.Stroke(ui.Rect{cx - 3.5, cy - 3.5, 7, 7}, col, 3.5, 1.3)
-		slash := &ui.Path{}
-		slash.MoveTo(cx-3.2, cy-3.2)
-		slash.LineTo(cx+3.2, cy+3.2)
-		p.StrokePath(slash, 1.35, col)
+		p.Line(cx-3.2, cy-3.2, cx+3.2, cy+3.2, 1.35, col)
 		return
 	}
 	const arm float32 = 3.2
-	cross := &ui.Path{}
-	cross.MoveTo(cx-arm, cy-arm)
-	cross.LineTo(cx+arm, cy+arm)
-	cross.MoveTo(cx+arm, cy-arm)
-	cross.LineTo(cx-arm, cy+arm)
-	p.StrokePath(cross, 1.5, col)
+	p.Line(cx-arm, cy-arm, cx+arm, cy+arm, 1.5, col)
+	p.Line(cx+arm, cy-arm, cx-arm, cy+arm, 1.5, col)
 }
 func drawPlayTriangle(p *ui.Painter, r ui.Rect, dark bool) {
 	cx, cy := r.X+r.W/2+1, r.Y+r.H/2
@@ -530,8 +520,11 @@ func (a *AppController) renderOverflowGlassCapsule(c *ui.Context, pl TilePlaceme
 		posX = capBox.Spring("line-ov-x-"+pl.Key, pl.Rect.X, tendederoGapSpring)
 		posY = capBox.Spring("line-ov-y-"+pl.Key, pl.Rect.Y, tendederoGapSpring)
 	}
-	capBox.Absolute().Left(posX+scrollOffset).Top(posY).Size(pl.Rect.W, pl.Rect.H).Radius(pl.Rect.H/2).Center().Cursor(ui.CursorPointer).Material(glass.Glass{Native: true}).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).Shadow(0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.16)).Opacity(opacity)
-	when(capBox.Clicked(), func() { a.openVueLineFilter(pick(pl.Key == "overflow-left", "pins", "recent")) })
+	styleGlassNative(capBox.Absolute().Left(posX+scrollOffset).Top(posY).Size(pl.Rect.W, pl.Rect.H).Center().Cursor(ui.CursorPointer), pl.Rect.H/2, dark).Shadow(0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.16)).Opacity(opacity)
+	when(capBox.Clicked(), func() {
+		a.showVueMainWindow()
+		a.emitVueEvent(vueLineFilterEvent, map[string]string{"filter": pick(pl.Key == "overflow-left", "pins", "recent")})
+	})
 	capBox.Children(func() { ui.Text(c, fmt.Sprintf("+%d", pl.OverflowCount)).FontSize(12).Bold().TextColor(fg).NoWrap() })
 }
 func (a *AppController) lineTileAnchor(pl TilePlacement) miniAnchor {
@@ -1095,10 +1088,6 @@ func (a *AppController) activateNotchEntry(desc plugin.NotchEntryDescriptor, anc
 	default:
 		a.showVueMainWindow()
 	}
-}
-func (a *AppController) openVueLineFilter(filter string) {
-	a.showVueMainWindow()
-	a.emitVueEvent(vueLineFilterEvent, map[string]string{"filter": filter})
 }
 func tileStyleToDTO(st TileStyle) facade.TileStyleDTO {
 	return facade.TileStyleDTO{Size: string(st.Size), Skin: string(st.Skin), Accent: st.Accent}
@@ -2001,7 +1990,7 @@ func (a *AppController) renderLinePreviewView(c *ui.Context) {
 		idx, total := max(0, slices.Index(a.linePreview.uids, a.linePreview.uid)), len(a.linePreview.uids)
 		_, sub := glassTextColors(dark)
 		barW := pick(total > 1, float32(360), float32(300))
-		bar := ui.Row(c.Key("line-preview-bar")).Absolute().Left(vlx+(vis.W-barW)/2).Top(cardY+cardH+linePreviewToolbarGap).Size(barW, linePreviewToolbarHeight).Padding(0, 12).Gap(8).AlignItems(ui.Center).Radius(18).Material(glass.Glass{Native: true}).BorderWidth(0.75).BorderLinearGradient(glassRimGradient(dark)).Shadow(0, 8, 20, 0, ui.RGBA(0, 0, 0, 0.24)).Opacity(alpha)
+		bar := styleGlassNative(ui.Row(c.Key("line-preview-bar")).Absolute().Left(vlx+(vis.W-barW)/2).Top(cardY+cardH+linePreviewToolbarGap).Size(barW, linePreviewToolbarHeight).Padding(0, 12).Gap(8).AlignItems(ui.Center), 18, dark).Shadow(0, 8, 20, 0, ui.RGBA(0, 0, 0, 0.24)).Opacity(alpha)
 		bar.Children(func() {
 			when(total > 1, func() {
 				when(a.renderPreviewPillBtn(c, "prev", "←", idx > 0, dark).Clicked(), func() { toolbarHit = true; a.stepLinePreview(-1) })
@@ -2139,10 +2128,7 @@ func (a *AppController) afterScreenshotIngest(item *model.AssetItem, from captur
 	}
 	finishQueues := func() {
 		a.notifyVueStateChanged("ingest")
-		a.pumpOCR()
-		a.pumpThumb()
-		a.pumpAISummary()
-		a.pumpEmbeddings()
+		a.pumpAllBackgroundQueues()
 	}
 	if targetPl == nil {
 		a.landFlyingCard(item.UID, time.Now())

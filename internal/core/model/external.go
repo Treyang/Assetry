@@ -57,25 +57,24 @@ type ExternalClipInput struct {
 }
 
 func (in ExternalClipInput) ValidateDestination() error {
+	validURL := func(raw string) bool { u, ok := ParseHTTPURL(strings.TrimSpace(raw)); return ok && u.User == nil }
 	if in.Destination != "" {
 		switch strings.ToLower(strings.TrimSpace(in.Kind)) {
 		case "image":
-			if u, ok := ParseHTTPURL(strings.TrimSpace(in.URL)); !ok || u.User != nil {
+			if !validURL(in.URL) {
 				return ExternalErrorf(ExternalErrorInvalidInput, "媒体缺少有效的原始地址")
 			}
 		case "video":
-			if in.Destination == "collection" {
-				if u, ok := ParseHTTPURL(strings.TrimSpace(firstNonEmpty(in.SourceURL, in.URL))); !ok || u.User != nil {
-					return ExternalErrorf(ExternalErrorInvalidInput, "视频收藏缺少有效的网页原链接")
-				}
-			} else if u, ok := ParseHTTPURL(strings.TrimSpace(in.URL)); !ok || u.User != nil {
+			if in.Destination == "collection" && !validURL(firstNonEmpty(in.SourceURL, in.URL)) {
+				return ExternalErrorf(ExternalErrorInvalidInput, "视频收藏缺少有效的网页原链接")
+			} else if in.Destination != "collection" && !validURL(in.URL) {
 				return ExternalErrorf(ExternalErrorInvalidInput, "媒体缺少有效的原始地址")
 			}
 		case "link":
 			if in.Destination != "collection" {
 				return ExternalErrorf(ExternalErrorInvalidInput, "内容收集仅支持图片、视频或正文")
 			}
-			if u, ok := ParseHTTPURL(strings.TrimSpace(firstNonEmpty(in.URL, in.SourceURL))); !ok || u.User != nil {
+			if !validURL(firstNonEmpty(in.URL, in.SourceURL)) {
 				return ExternalErrorf(ExternalErrorInvalidInput, "链接收藏缺少有效的网页原链接")
 			}
 		case "note":
