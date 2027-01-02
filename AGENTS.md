@@ -2,62 +2,62 @@
 
 ## 1. 项目定位
 
-macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日常使用）：以屏幕顶部悬浮挂线与零 TCC 截屏接管为收容入口，结合统一可见数据目录（`~/assetry/`）+ 多文件夹原地挂载、Pond 四视图瀑布流、Apple Vision OCR、端侧语义混合检索、自定义平台收藏夹与安全插件槽，零负担管理截图、图片、链接、文档与笔记片段。
+macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日常使用）：以屏幕顶部悬浮挂线与零 TCC 截屏接管为入口，结合统一可见数据目录（`~/assetry/`）+ 多文件夹原地挂载、Pond 四视图瀑布流、Apple Vision OCR、端侧语义混合检索、自定义平台收藏夹与安全插件槽，零负担管理截图、图片、链接、文档与笔记。
 
 ## 2. 技术栈与常用命令
 
-- **主程序**：Go 1.27+（`CGO_ENABLED=0` 纯 Go）+ `github.com/egoist/mygo`（原生 Metal 挂线 + Content 型唯一 Vue 3 主窗 WebView + `purego` 系统桥接）+ SQLite（V1–V7，V1–V6 冻结）。
-- **单轨前端（`frontend/`）**：Vue 3 + TypeScript + Vite（`pnpm` 管理，生产依赖为 `vue` 与按格式懒加载的 `three`、`pdfjs-dist`、`fflate`，产物经 `go:embed` 打包）；零新增依赖 `node --test` 覆盖纯工具、Composable、全量 `.vue` 编译/SSR 及界面规范守卫。`frontend/src/api/client.ts` 禁引入非 `type` 相对路径运行时导入以保 `node --test` 直引兼容。
-- **端侧 Helper（`ocr-helper/`）**：独立 Swift 6 包，以 `--serve` 常驻池调用 Apple `Vision`、`QuickLookThumbnailing` 与 `NLContextualEmbedding`（零模型下载；本机无 `Xcode.app`，严禁 `xcodebuild` 或生成 `.xcodeproj`）。
-- **浏览器扩展（`browser-extension/`）**：Chrome / Edge 共用 MV3 纯原生 JS（零构建、无 npm 依赖），经本地桥接（`127.0.0.1:41627..41646`）收集网页、同步已启用收藏夹平台配置与被动捕获 X 书签。
-- **统一自检与构建顺序**：
-  - 全量验证（11 步 + R1–R7 / `pace` / `iframe` / 前端依赖白名单及预览分包 / `go:embed` 产物一致性 + `-race`）：`./scripts/verify.sh`
-  - **前端改动重编铁律**：`bin/assetry` 静态 `go:embed` `frontend/dist`，改前端后**必须先执行 `pnpm --dir frontend build` 再执行 `CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry`**，严禁交付嵌有旧 `dist` 的二进制。
+- **主程序**：Go 1.27+（`CGO_ENABLED=0`，`go.mod` 直连 `mygo` + `purego`）+ Metal 挂线 + Content 型唯一 Vue 3 主窗 WebView + SQLite（V1–V7，V1–V6 冻结）。
+- **单轨前端（`frontend/`）**：Vue 3 + TS + Vite（`pnpm`，运行依赖仅 `vue` 与按格式懒加载 `three`/`pdfjs-dist`/`fflate`，`go:embed` 打包）；零新增依赖 `node --test` 覆盖纯工具、Composable、全量 `.vue` 编译/SSR 与规范守卫；`frontend/src/api/client.ts` 禁非 `type` 相对导入。
+- **端侧 Helper（`ocr-helper/`）**：独立 Swift 6 包（零第三方依赖），`--serve` 常驻池调用 Apple `Vision`/`QuickLookThumbnailing`/`NLContextualEmbedding`（零模型下载；本机无 `Xcode.app`，禁 `xcodebuild` 与 `.xcodeproj`）。
+- **浏览器扩展（`browser-extension/`）**：Chrome / Edge 共用 MV3 纯原生 JS（零构建、无 npm），经 `127.0.0.1:41627..41646` 收集网页、同步收藏平台与被动捕获 X 书签。
+- **统一自检与构建**：
+  - 全量验证：`./scripts/verify.sh`（11 步 + R1–R7/`pace`/`iframe`/全栈依赖白名单与预览分包/零 Xcode/扩展零构建/`.gitignore` 追踪/`go:embed` 一致性 + `-race`）
+  - **前端重编铁律**：`bin/assetry` 静态嵌入 `frontend/dist`，改前端后必先 `pnpm --dir frontend build` 再 `CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry`
   - 核心单测：`go test ./internal/core/... ./internal/facade/... ./internal/plugin/... ./internal/ui/...` 与 `node --test test/frontend/ test/extension/`
 
 ## 3. 目录与依赖边界
 
-- `cmd/assetry/`：主程序入口（`--check`、`--expand-notch`、`--start-hidden`、`--restore-screencapture`）。
-- `internal/core/`：`LibraryStore` 领域协调与 SQLite 读写，下辖单向依赖子包 `appconfig`、`ocrhelper`、`model`、`libfs`、`ai`、`identity`、`schema`、`ingest`、`bridge`（独立不碰 DB）、`capture`（R7 守卫）、`pace`（纯叶子包）。
-- `internal/facade/`：面向 Vue 主窗的主线程串行能力门面（含书签文件/链接导入）与无锁 `assetry-media://` 只读流式媒体服务。
-- `internal/plugin/`：插件标准 v1 宿主引擎、受控 `assetry-plugin://` 协议与内置插件（`quicknote` / `diary`，R6 守卫）。
-- `internal/ui/`：应用总控、后台队列调度、挂载监听、原生 Metal 挂线与双槽迷你浮窗、Vue 主窗与 Untrusted 插件槽接线、偏好持久化（`preferences.json`）。
-- `frontend/` · `browser-extension/` · `ocr-helper/` · `test/` · `scripts/` · `docs/`（`architecture.md` 唯一架构权威，`progress.md` 唯一进度交接单，`specs/` 单功能规格）；`references/` 已由 `.gitignore` 忽略，严禁提交。
+- `cmd/assetry/`：主入口（`--check`、`--expand-notch`、`--start-hidden`、`--restore-screencapture`）。
+- `internal/core/`：`LibraryStore` 与 SQLite 读写，下辖 11 个单向子包：`appconfig`/`ocrhelper`/`model`/`libfs`/`ai`/`identity`/`schema`/`ingest`/`bridge`（独立不碰 DB）/`capture`（R7）/`pace`（纯叶子）。
+- `internal/facade/`：主线程串行能力门面（含书签导入）与无锁 `assetry-media://` 只读流式媒体服务。
+- `internal/plugin/`：插件标准 v1、受控 `assetry-plugin://` 与内置插件（`quicknote`/`diary`，R6）。
+- `internal/ui/`：应用总控、队列调度、挂载监听、Metal 挂线与双槽浮窗、Vue 主窗与 Untrusted 插件槽接线、`preferences.json`。
+- `frontend/` · `browser-extension/` · `ocr-helper/` · `test/` · `scripts/` · `docs/`（`architecture.md` 唯一架构权威，`progress.md` 唯一进度交接单，`specs/` 单功能规格）；`/references/` 与 `/dist/` 由 `.gitignore` 忽略、严禁提交。
 
 ## 4. 界面极简与交互规范（UI 先行）
 
-严格执行 `/Volumes/Tree/AI-related/rules/02-workflows/02-design-first.md`（先理流程与异常边界 → 基于 `frontend/src/styles/ds/` Pond 令牌搭可交互视图 → 给 1~2 条真实例卡由用户拍板 → 写 `docs/architecture.md` → 接后端）。具体实现约束优先由代码与自动化守卫（`test/frontend/ui-spec-guards.test.ts`、`internal/facade/`、`internal/ui/`）锁死，文档仅保留核心原则：
+严格执行 `/Volumes/Tree/AI-related/rules/02-workflows/02-design-first.md`（理流程与异常边界 → 基于 `frontend/src/styles/ds/` Pond 令牌搭可交互视图 → 1~2 条真实例卡拍板 → 写 `docs/architecture.md` → 接后端）。细则由 [DESIGN.md](DESIGN.md) 与自动化守卫（`test/frontend/{ui-spec-guards,ui-alignment,screenshots-ui,drawer-edge-drag}.test.ts`）锁死，本节保留 6 条核心原则：
 
-1. **主次极简与唯一入口**：主内容区与右侧检查器不重复顶部标题栏与 `×` 关闭按钮（仅独立模态 `<dialog>` 保留）；同一功能全仓保留唯一入口，卡片本体不重复详情栏已有操作（保留右键菜单）。
-2. **分级存放与按需展示**：通用顶栏仅放跨视图通用功能且保持单行自适应收窄，场景专属功能归属对应分级栏；所有功能入口仅在当前视图或条目支持时渲染（`v-if`），不渲染无用或不可点的灰置入口（空输入、运行中等短暂状态除外）。内置「全部」与截屏不进「文件夹」列表，截屏由独立栏入口进入并只在截屏挂载内浏览与按时间筛选。
-3. **检查器、卡片与通知交互**：单击开详情；资产卡双击打开，收藏卡双击开原帖，预览双击快看。头部按需放图标，复制菜单含复制资产/路径且左对齐、**`Teleport` 置顶、紧凑无宽空隙、默认向右弹出并抑制触发气泡**；**标题双击原地变输入框配确认/回车重命名**。扩展走悬停槽。卡面格式右上/时长右下，无精选标；PDF/文档原页顶对齐，视频裁切悬停零缩放。增减不关详情，删项顺延。通知居中毛玻璃细条。
-4. **铺满贴实与视觉一致**：全宽铺满，守 4px 栅格、0.5px 外框与同心圆角；独立栏分隔线 48px 共线，顶栏图标与红绿灯圆心 24px 对齐；仅上方灰顶栏（随 `--window-bar-height` 缩放）可拖窗。侧栏「全部」下为「未整理」木夹挂线卡（缩放时中心图锚定、两侧增减）与「去重」；文件夹/标签/清理周期用竖三点菜单。插件页 `flush` 贴实，`tokens.css`+`pond.js` 同步；图标用 `kubai-line` 与短提示。
-5. **收藏隔离与显式精选资产树**：收藏帖及其绑定媒体由 `IsCollectionBoundItem` 统一界定，与资产库所有视图、搜索、计数、推荐及插件检索完全隔离；挂载扫描、新建、改默认归属与收藏转存统一落为原始资料，仅经确认精选并写入 `.assetry/snapshots/` 不可变快照的条目登上主页资产树（新枝实时绕行、旧枝原位保留）。
-6. **主线程流畅红线**：窗口缩放保持同帧响应、无瀑布流列抖动；卡片缩略图不回退大原图（`<= 256 KiB` 小图除外）；AI 任务异步批量写回且支持后端真取消。
+1. **主次极简与唯一入口**：主内容区与右侧检查器不重复顶部标题栏与 `×` 关闭钮（仅独立 `<dialog>` 保留）；全仓功能保留唯一入口，卡片本体不重复详情栏操作（保留右键菜单）。
+2. **分级存放与按需展示**：通用顶栏单行自适应、仅放跨视图通用功能；所有入口按能力条件渲染（`v-if`），不渲染无用灰置项（空输入、运行中等短暂状态除外）。内置「全部」与截屏不进「文件夹」列表，截屏由独立栏进入并只在截屏挂载内浏览筛选。
+3. **检查器、卡片与通知交互**：单击开详情；资产卡双击打开、收藏卡双击开原帖、预览双击快看。头部按需放图标，复制菜单含复制资产/路径且置顶紧凑右弹；标题双击原地重命名；扩展走悬停槽。卡面格式右上/时长右下且无精选标，文档页顶对齐、视频悬停零缩放。增减不关详情、删项顺延；通知居中毛玻璃细条。
+4. **铺满贴实与视觉一致**：全宽铺满，守 4px 栅格、0.5px 外框与同心圆角；独立栏 48px 共线、顶栏图标与红绿灯圆心 24px 对齐、仅灰顶栏可拖窗。侧栏「全部」下置「未整理」挂线卡与「去重」，行操作走竖三点菜单。插件页 `flush` 贴实并同步 `tokens.css`+`pond.js`；图标用 `kubai-line` 与短提示。
+5. **收藏隔离与显式精选资产树**：收藏帖及绑定媒体由 `IsCollectionBoundItem` 统一隔离于资产库全部视图、检索、计数、推荐及插件；扫描、新建、改默认归属与收藏转存统一落为原始资料，仅经确认精选并写入 `.assetry/snapshots/` 不可变快照的条目登上主页资产树（新枝实时绕行、旧枝原位保留）。
+6. **主线程流畅红线**：窗口缩放同帧响应无列抖动；卡片缩略图不回退大原图（`<= 256 KiB` 小图除外）；AI 任务异步批量写回且支持后端真取消。
 
 ## 5. 项目工程守则
 
-1. **前提显式说 + 优雅精简**：关键前提先确认；新建函数前先全仓搜现有工具复用，只写需求必需代码并顺手清理冗余重复逻辑与无用 `import`/props/变量，原有无关旧代码只提醒不擅删。
-2. **规则代码优先、覆盖更新 + 测真实行为**：能用代码或自动化测试固化的规则优先用代码锁死；规则文档保持精简优雅，更新一律覆盖重写为当前原则与边界，不做补丁式历史解释；复杂多步任务先列「步骤 → verify 条件」；测试必须测真实输入输出与渲染行为，严禁放宽断言、注释报错或偷偷换假数据/假按钮；凡修 Bug 或用户指出的设计规范，必须同步写入自动化单测或 `verify.sh` 硬守卫防再犯。
-3. **运行期与数据底线**：禁止静默吞错；清理临时调试日志；**严禁脚本就地覆写用户资源库目录或生产 SQLite 库，改表/洗数前必先备份副本并拿 ≤5 条样本试跑对比**；已落盘历史 SQLite 迁移严禁修改。
-4. **合入自动打包更新**：分支合入 `main` 并验证通过后，自动执行 `./scripts/package-app.sh --install` 重新打包并更新 `/Applications/AsseTry.app`。
+1. **前提显式说 + 优雅精简**：关键前提先确认；新建函数先全仓搜复用，只写必需代码并顺手清理冗余逻辑与无用 `import`/props/变量；原有无关旧代码只提醒不擅删。
+2. **规则代码优先、覆盖更新 + 测真实行为**：可自动化规则优先写入单测或 `verify.sh` 硬守卫；规则文档保持精简，更新一律覆盖重写为当前原则与边界；复杂多步任务先列「步骤 → verify 条件」；测试须测真实输入输出与渲染，严禁放宽断言、注释报错或换假数据/假按钮；修 Bug 或新增规范同步补自动化守卫。
+3. **运行期与数据底线**：禁静默吞错、清临时调试日志；**严禁脚本就地覆写用户资源库或生产 SQLite 库，改表/洗数前必先备份副本并拿 ≤5 条样本试跑对比**；已落盘 V1–V6 迁移由 SHA-256 单测锁定严禁修改。
+4. **合入自动打包更新**：分支合入 `main` 并验证通过后，自动执行 `./scripts/package-app.sh --install` 更新 `/Applications/AsseTry.app`。
 
 ## 6. 密钥处理协议
 
-密钥只进 `.env` 且 `.env` 在 `.gitignore`，绝不写进代码/文档/commit/日志；引入可选云端配置优先提供 `.env.example`；用户在聊天贴过 key 时，输出只显示前 4 位 + `***` 并提醒轮换。
+密钥只进 `.env`（由 `.gitignore` 与 `verify.sh` 守卫屏蔽），绝不入代码/文档/commit/日志；可选云端配置优先提供 `.env.example`；聊天贴过 key 时只输出前 4 位 + `***` 并提醒轮换。
 
 ## 7. 禁区与红线
 
-- `git push`、删文件/目录、`reset --hard`、覆盖用户本地资产库、**新增第三方 Go / SwiftPM / npm 依赖（按已有锁文件恢复除外）** 必先征求用户明确同意；非主分支可按节点本地 `commit`，合入 `main` 前先出大白话摘要确认。
-- **桌面 UI 核查底线**：禁手改 `bin/`、`frontend/dist/` 与 `ocr-helper/.build/`；界面或挂线改动后除 `./scripts/verify.sh` 外，必须重编并实际启动核查运行态视觉与交互。
-- **本地桥接安全与失败零残留底线**：桥接只监听 `127.0.0.1`、禁 `Access-Control-Allow-Origin: *`；配对令牌只存摘要且凭证仅放 `~/Library/Application Support/assetry/`；代下载严拒本机与内网地址；扩展严禁申请 `cookies`、`webRequest`、`<all_urls>`；剪藏写请求发出后禁跨端口重投，任一阶段失败须全链路回滚清暂存、不产生任何卡片或无关文件。
-- **不做护栏（v0.1）**：不做无限情绪板画布、多格式媒体压缩转码、视频剪辑/GIF 合成、云端账号与付费授权体系。
+- `git push`、删文件/目录、`reset --hard`、覆盖用户本地资产库、**新增第三方 Go/SwiftPM/npm 依赖（按已有锁文件恢复除外）** 必先征得用户明确同意；非主分支可按节点本地 `commit`，合入 `main` 前先出大白话摘要确认。
+- **桌面 UI 核查底线**：禁手改 `bin/`、`frontend/dist/` 与 `ocr-helper/.build/`；界面或挂线改动后除 `./scripts/verify.sh` 外，必重编并实际启动核查视觉与交互。
+- **本地桥接安全与失败零残留底线**（由 `bridge/server_test.go`、`verify.sh` 与扩展单测固化）：只监听 `127.0.0.1`、禁通配 CORS；配对仅存摘要且凭证落 `~/Library/Application Support/assetry/`；代下载严拒本机与内网；扩展禁申请 `cookies`/`webRequest`/`<all_urls>`；剪藏 POST 发出后禁跨端口重投，任一阶段失败须全链路回滚清暂存、零卡片零残留。
+- **不做护栏（v0.1）**：不做无限情绪板画布、多格式媒体压缩转码、视频剪辑/GIF 合成、云端账号与付费授权。
 
 ## 8. 任务与演进约定
 
-- **开工与收尾**：新对话先读本 `AGENTS.md` → `docs/progress.md` → `docs/architecture.md` 与相关 `spec`；收尾按 `/Volumes/Tree/AI-related/rules/02-workflows/03-session-lifecycle.md` 执行（含 diff 自审、进度交接、3 步手测剧本与诚实缺口）。
-- **大小改动边界**：只改文案/颜色/局部 bug 且不动数据结构与主流程 → 直接做；新功能、跨模块、动数据库/核心交互 → 先出单页 `spec` 确认再动手；同错改 3 次没好即停下给 2~3 个方案。
-- **架构唯一权威**：技术架构图与数据模型/接口契约统一维护在 `docs/architecture.md`；跨阶段演进或重组目录时同步覆盖更新本文件与对应 `docs/`。
+- **开工与收尾**：新对话先读本 `AGENTS.md` → `docs/progress.md` → `docs/architecture.md` 与相关 `spec`；收尾按 `/Volumes/Tree/AI-related/rules/02-workflows/03-session-lifecycle.md` 执行（diff 自审、进度交接、3 步手测剧本与诚实缺口）。
+- **大小改动边界**：局部文案/颜色/bug 且不动数据结构与主流程 → 直接做；新功能、跨模块、动库或核心交互 → 先出单页 `spec` 确认再动手；同错改 3 次没好即停下给 2~3 个方案。
+- **架构唯一权威**：技术架构图与数据/接口契约统一维护在 `docs/architecture.md`；演进或重组目录时同步覆盖更新本文件与对应 `docs/`。
 
 <!-- aoci:begin -->
 ## AOCI 仓库认知

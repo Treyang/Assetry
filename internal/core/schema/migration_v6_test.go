@@ -2,6 +2,9 @@ package schema
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -166,5 +169,77 @@ func TestMigrateRejectsNewerThanV6(t *testing.T) {
 	err = MigrateDatabase(ctx, db, MigrateOptions{})
 	if err == nil || !strings.Contains(err.Error(), "高于当前程序支持") {
 		t.Fatalf(">V6 库应被明确拒开，实际 err=%v", err)
+	}
+}
+
+// TestHistoricalMigrationV1ToV6SchemaFrozen 锁定已落盘 V1–V6 历史迁移产出的完整 sqlite_master
+// 表/索引/触发器定义（与 migration_v3_test.go 的 V1/V2 原文锁定互补），防止后续修改任一已发布历史迁移。
+func TestHistoricalMigrationV1ToV6SchemaFrozen(t *testing.T) {
+	if DatabaseUserVersion != 7 {
+		t.Fatalf("当前数据库版本应为 7，实际 %d", DatabaseUserVersion)
+	}
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, ":memory:", sqlite.OpenOptions{BusyTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("打开内存库失败: %v", err)
+	}
+	defer db.Close()
+	if err := ApplyConnectionPragmas(ctx, db); err != nil {
+		t.Fatalf("设置 Pragma 失败: %v", err)
+	}
+	if _, err := db.Transaction(ctx, v1MigrationStatements); err != nil {
+		t.Fatalf("执行 V1 失败: %v", err)
+	}
+	if _, err := db.Execute(ctx, "PRAGMA user_version = 1"); err != nil {
+		t.Fatalf("写 V1 版本失败: %v", err)
+	}
+	v2Stmts, err := pendingV2Statements(ctx, db)
+	if err != nil {
+		t.Fatalf("准备 V2 失败: %v", err)
+	}
+	if err := commitVersion(ctx, db, v2Stmts, 2); err != nil {
+		t.Fatalf("执行 V2 失败: %v", err)
+	}
+	if err := migrateToV3(ctx, db, MigrateOptions{}); err != nil {
+		t.Fatalf("执行 V3 失败: %v", err)
+	}
+	if err := migrateToV4(ctx, db); err != nil {
+		t.Fatalf("执行 V4 失败: %v", err)
+	}
+	if err := migrateToV5(ctx, db); err != nil {
+		t.Fatalf("执行 V5 失败: %v", err)
+	}
+	if err := migrateToV6(ctx, db); err != nil {
+		t.Fatalf("执行 V6 失败: %v", err)
+	}
+	if got := readUserVersion(t, db); got != 6 {
+		t.Fatalf("V1→V6 完成后版本号应为 6，实际 %d", got)
+	}
+
+	rows, err := db.Query(ctx, `SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'items_fts_%' ORDER BY type, name`)
+	if err != nil {
+		t.Fatalf("查询 sqlite_master 失败: %v", err)
+	}
+	lines := make([]string, 0, len(rows.Values)+len(v6MigrationStatements))
+	for _, r := range rows.Values {
+		lines = append(lines, fmt.Sprintf("%v|%v|%v|%v", r[0], r[1], r[2], r[3]))
+	}
+	for _, s := range v6MigrationStatements {
+		lines = append(lines, "V6SQL|"+s.SQL)
+	}
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	got := hex.EncodeToString(sum[:])
+	const wantSHA256 = "18e47962d0e0df23c3241c309f3a4b3374837725c76d1dd8d936d72d8bf2a140"
+	if got != wantSHA256 {
+		t.Fatalf("V1–V6 历史迁移冻结 DDL 摘要变化（已落盘历史迁移严禁修改）:\ngot  %s\nwant %s\nobjects=%d", got, wantSHA256, len(rows.Values))
+	}
+
+	// 负版本号报错应列出包含 V6 在内的当前支持版本范围。
+	if _, err := db.Execute(ctx, "PRAGMA user_version = -1"); err != nil {
+		t.Fatal(err)
+	}
+	err = MigrateDatabase(ctx, db, MigrateOptions{})
+	if err == nil || !strings.Contains(err.Error(), "5、6 与 7") {
+		t.Fatalf("负版本号错误应列出全部支持版本（含 6 与 7），实际 err=%v", err)
 	}
 }

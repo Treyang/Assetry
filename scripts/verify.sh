@@ -343,6 +343,54 @@ if [[ "$PACE_SEEN" -ne 1 ]]; then
 fi
 echo "守卫通过：018 pace 子包依赖边界校验通过"
 
+echo "==> [守卫] 依赖白名单、零 Xcode 与敏感目录忽略守卫"
+# Go 直接依赖白名单（新增第三方 Go 依赖须先征得用户同意并更新此处）：
+GO_DIRECT_DEPS="$(awk '
+  /^require \(/ { in_req=1; next }
+  in_req && /^\)/ { in_req=0; next }
+  in_req && $0 !~ /\/\/ indirect/ && $1 != "" { print $1 }
+  /^require [^ (]/ && $0 !~ /\/\/ indirect/ { print $2 }
+' go.mod | sort | paste -sd, -)"
+if [[ "$GO_DIRECT_DEPS" != "github.com/ebitengine/purego,github.com/egoist/mygo" ]]; then
+    echo "Go 直接依赖白名单守卫失败：仅允许 purego 与 mygo，实际 $GO_DIRECT_DEPS"
+    exit 1
+fi
+# SwiftPM 零第三方依赖 + 禁 Xcode 工程/xcodebuild（本机无 Xcode.app）：
+if grep -qE '\.package\(' ocr-helper/Package.swift; then
+    echo "SwiftPM 依赖守卫失败：ocr-helper/Package.swift 不允许新增外部包依赖"
+    exit 1
+fi
+if find . -maxdepth 4 -name '*.xcodeproj' -not -path './references/*' | grep -q .; then
+    echo "Xcode 守卫失败：仓库中不允许存在 .xcodeproj 工程"
+    exit 1
+fi
+if grep -rnE '(^|[^a-zA-Z0-9_-])xcodebuild([^a-zA-Z0-9_-]|$)' scripts cmd internal ocr-helper/Sources 2>/dev/null | grep -v 'scripts/verify.sh:'; then
+    echo "Xcode 守卫失败：脚本与源码中严禁调用 xcodebuild"
+    exit 1
+fi
+# 浏览器扩展保持纯原生零构建（无 npm 依赖）：
+if [[ -e browser-extension/package.json || -d browser-extension/node_modules ]]; then
+    echo "扩展零构建守卫失败：browser-extension/ 不允许引入 package.json 或 node_modules"
+    exit 1
+fi
+# .gitignore 必须屏蔽密钥、外部参考仓与构建目录，且 Git 不得跟踪它们：
+for pat in '^\.env$' '^\.env\.\*$' '^/references/$' '^/dist/$'; do
+    if ! grep -qE "$pat" .gitignore; then
+        echo ".gitignore 守卫失败：缺少规则 $pat"
+        exit 1
+    fi
+done
+TRACKED_FORBIDDEN="$({
+    git ls-files | grep -E '(^|/)\.env(\.|$)' | grep -vE '(^|/)\.env\.example$' || true
+    git ls-files | grep -E '^references/|\.xcodeproj/|(^|/)\.DS_Store$' || true
+} | sort -u)"
+if [[ -n "$TRACKED_FORBIDDEN" ]]; then
+    echo "敏感/禁止目录追踪守卫失败：以下文件不得纳入 Git 追踪："
+    echo "$TRACKED_FORBIDDEN"
+    exit 1
+fi
+echo "守卫通过：Go/Swift/扩展依赖白名单、零 Xcode 与 .gitignore 追踪校验全部通过"
+
 echo "==> [竞态] CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/..."
 CGO_ENABLED=0 go test -race ./internal/core/... ./internal/facade/... ./internal/plugin/...
 

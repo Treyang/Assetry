@@ -1675,3 +1675,68 @@ func TestHealthChallengeAcceptsPairedRefererWithoutOrigin(t *testing.T) {
 		t.Fatalf("Referer 不得替代写请求的 Origin 与令牌: %d", write.Code)
 	}
 }
+
+// TestBridgeSecurityPolicyGuards 固化 AGENTS.md 本地桥接安全底线：
+// 1) 只监听 127.0.0.1，禁 Access-Control-Allow-Origin: *；
+// 2) 配对文件仅存 token_sha256（权限 0600，绝不落明文 token）；
+// 3) 默认凭证与运行端口文件落盘于 UserConfigDir/assetry/（绝不进资产库目录）。
+func TestBridgeSecurityPolicyGuards(t *testing.T) {
+	srcBytes, err := os.ReadFile("server.go")
+	if err != nil {
+		t.Fatalf("读取 server.go 失败: %v", err)
+	}
+	src := string(srcBytes)
+	if strings.Contains(src, `"Access-Control-Allow-Origin", "*"`) || strings.Contains(src, `Access-Control-Allow-Origin: *`) {
+		t.Fatal("桥接服务严禁返回 Access-Control-Allow-Origin: *")
+	}
+	for _, line := range strings.Split(src, "\n") {
+		if strings.Contains(line, "net.Listen(") && !strings.Contains(line, "127.0.0.1") {
+			t.Fatalf("桥接服务监听地址必须限定 127.0.0.1，发现违例行: %s", strings.TrimSpace(line))
+		}
+	}
+
+	// 运行时验证非法 Origin 与预检均绝不返回通配 CORS
+	server := newTestServer(t, &fakeBackend{}, &fakeApprover{approve: true}, nil)
+	token := pairForToken(t, server, testExtensionID)
+	for _, badOrigin := range []string{"https://evil.example", "chrome-extension://" + strings.Repeat("z", 32), "null"} {
+		rec := doRequest(t, server, http.MethodOptions, "/v1/items/clip", nil, requestOptions{origin: badOrigin})
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got == "*" || got == badOrigin {
+			t.Fatalf("非法 Origin %q 不得获得 CORS 放行: %q", badOrigin, got)
+		}
+	}
+
+	// 配对凭证文件：权限 0600，仅含 token_sha256，绝不含明文 token
+	raw, err := os.ReadFile(server.pairs.Path())
+	if err != nil {
+		t.Fatalf("读取配对凭证文件失败: %v", err)
+	}
+	if strings.Contains(string(raw), token) {
+		t.Fatal("配对凭证文件绝不能写入明文 token")
+	}
+	if !strings.Contains(string(raw), `"token_sha256"`) {
+		t.Fatalf("配对凭证文件应记录 token_sha256 摘要: %s", raw)
+	}
+	info, err := os.Stat(server.pairs.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("配对凭证文件权限应为 0600，实际 %04o", perm)
+	}
+
+	// 默认凭证路径归属 UserConfigDir/assetry/
+	cfgDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDir := filepath.Join(cfgDir, "assetry")
+	for _, fn := range []func() (string, error){DefaultPairingPath, DefaultRuntimePortPath} {
+		p, err := fn()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Dir(p) != wantDir {
+			t.Fatalf("默认桥接凭证路径应位于 %s，实际 %s", wantDir, p)
+		}
+	}
+}

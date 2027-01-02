@@ -262,8 +262,9 @@ test('固化规则：分隔线 48px 共线、PDF/文档原格式图面与视频�
   assert.match(sidebar, /\.unorganized-card \{[^}]*border: 0;/, '未整理卡片不应使用占宽 border 导致左侧图标相对「全部」偏移')
 })
 
-test('规则文档：AGENTS.md 项目规范部分保持精简，无补丁式历史解释措辞', () => {
+test('规则文档：AGENTS.md 总大小不超 24KB 注入上限、精简且无补丁式历史解释措辞', () => {
   const doc = readRepo('AGENTS.md')
+  assert.ok(Buffer.byteLength(doc, 'utf8') <= 24000, `AGENTS.md 超过 24000 字节规则注入上限，当前 ${Buffer.byteLength(doc, 'utf8')}B`)
   const project = doc.slice(0, doc.indexOf('<!-- aoci:begin -->'))
   for (const phrase of ['不再', '以前', '此前', '之前', '原来', '改为', '因为', '已移除', '旧规则']) {
     assert.ok(!project.includes(phrase), 'AGENTS.md 项目规范部分不应出现补丁式历史解释措辞：' + phrase)
@@ -273,6 +274,41 @@ test('规则文档：AGENTS.md 项目规范部分保持精简，无补丁式历�
   assert.equal(bullets.length, 6, '界面规范应合并为 6 条核心原则')
   for (const b of bullets) assert.ok(b.length <= 260, '界面规范每条应保持精简（不超过 260 字）：' + b.slice(0, 20))
   assert.ok(project.includes('更新一律覆盖重写为当前原则与边界'), '工程守则应写明规则覆盖更新原则')
+})
+
+test('规范固化：Pond 层叠顺序、正式空树无演示数据、弹窗宽度、收藏/精选底线与核心文档口径对齐', () => {
+  // 1. Pond 样式入口层叠顺序（fonts → colors → tokens → motion-tokens → motion → components）
+  const dsIndex = read('styles/ds/index.css')
+  const imports = [...dsIndex.matchAll(/@import\s+'\.\/([^']+)';/g)].map((m) => m[1])
+  assert.deepEqual(imports, ['fonts.css', 'colors.css', 'tokens.css', 'motion-tokens.css', 'motion.css', 'components.css'])
+
+  // 2. 正式资产树主页严禁导入演示数据
+  assert.ok(!read('components/AssetTreeHome.vue').includes('treeSamples'), '正式资产树主页不得引入演示样本')
+
+  // 3. 浏览器弹窗保持 360px 宽与离线本地字体
+  const popupCss = readRepo('browser-extension/popup.css')
+  assert.match(popupCss, /width:\s*360px/, '浏览器弹窗宽度应保持 360px')
+  assert.doesNotMatch(popupCss, /https?:\/\/fonts\./, '浏览器弹窗不得请求外部网络字体')
+
+  // 4. 收藏隔离与显式精选核心底线函数签名存在且扫描/新建默认归属原始资料
+  assert.match(readRepo('internal/core/collection_actions.go'), /func \(s \*LibraryStore\) IsCollectionBoundItem\(/, '收藏隔离须由 IsCollectionBoundItem 统一界定')
+  const mountModel = readRepo('internal/core/model/mount.go')
+  assert.match(mountModel, /func \([^)]*MountDefaultTier\) DefaultTierForScannedFile\(\) AssetTier\s*\{\s*return AssetTierSource\s*\}/, '挂载扫描必须恒落为原始资料')
+  assert.match(mountModel, /func \([^)]*MountDefaultTier\) DefaultTierForAuthoredFile\(\) AssetTier\s*\{\s*return AssetTierSource\s*\}/, '新建文件必须恒落为原始资料')
+
+  // 5. 核心文档与脚本口径一致性守卫（品牌拼写、数据库主版本与挂线窗名）
+  for (const rel of ['AGENTS.md', 'DESIGN.md', 'README.md', 'docs/prd.md', 'docs/architecture.md', 'docs/progress.md', 'docs/vision-and-architecture.md']) {
+    const content = readRepo(rel)
+    assert.ok(!content.includes('/Applications/Assetry.app'), `${rel} 不应包含旧拼写 /Applications/Assetry.app`)
+  }
+  for (const rel of ['AGENTS.md', 'README.md']) {
+    const content = readRepo(rel)
+    assert.ok(content.includes('V1–V7'), `${rel} 应同步标注当前 SQLite V1–V7`)
+    assert.ok(!content.includes('SQLite（V1–V6）') && !content.includes('9 个单向依赖子包'), `${rel} 不应残留过时的 SQLite 或子包数量描述`)
+  }
+  const smoke = readRepo('scripts/smoke-test.sh')
+  assert.ok(smoke.includes('assetry-clothesline') && !smoke.includes('assetry-notch'), 'smoke-test.sh 挂线窗口名应对齐 assetry-clothesline')
+  assert.ok(!smoke.includes('exact_label="待整理"'), 'smoke-test.sh 不应依赖已移除的待整理入口')
 })
 
 test('侧栏去重、标签管理与截屏清理档位守卫（禁止解释性 tooltip 与画蛇添足文案）', () => {

@@ -154,7 +154,7 @@ func MigrateDatabase(ctx context.Context, db *sqlite.DB, opts MigrateOptions) er
 		return nil
 	}
 	if version < 0 {
-		return fmt.Errorf("不支持的库结构版本: %d（当前程序支持 0、1、2、3、4、5 与 %d）", version, DatabaseUserVersion)
+		return fmt.Errorf("不支持的库结构版本: %d（当前程序支持 0、1、2、3、4、5、6 与 %d）", version, DatabaseUserVersion)
 	}
 	startVersion := version
 	if version == 0 {

@@ -1,4 +1,4 @@
-# assetry 界面设计
+# AsseTry 界面设计
 
 来源为体系模板 `base-web.md`。沿用 Pond 令牌与已确认的 [025 个人资产树](docs/specs/025-asset-tree.md)。
 

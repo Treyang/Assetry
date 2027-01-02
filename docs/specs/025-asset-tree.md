@@ -1,7 +1,7 @@
 # 025 · 个人资产树与进化切片
 
 - 创建及更新于 2026-12-28
-- 交互方案已确认，进入可操作原型验收阶段。依据[产品愿景第四节及 5.1、5.4](../vision-and-architecture.md)，视觉参考 [Finn Taylor 的 Literal file tree](https://x.com/FinnoTaylor/status/2112286571999428676)。
+- 已实现并合入 `main`（V7 与显式精选上线，数百项桌面端实测待补）。依据[产品愿景第四节及 5.1、5.4](../vision-and-architecture.md)，视觉参考 [Finn Taylor 的 Literal file tree](https://x.com/FinnoTaylor/status/2112286571999428676)。
 
 ## 要做什么
 

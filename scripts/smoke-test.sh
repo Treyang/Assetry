@@ -163,7 +163,7 @@ for _ in range(30):
     wins = [w for w in lw.get("windows", []) if w.get("pid") == pid]
     for w in wins:
         b = w.get("bounds") or {}
-        if w.get("title") == "assetry-notch":
+        if w.get("title") == "assetry-clothesline":
             notch_win = w
         elif b.get("width", 0) >= 600 and b.get("height", 0) >= 400:
             main_win = w
@@ -258,7 +258,7 @@ try:
     st2, elems2, shot2 = observe("03-inspector-open", save_shot=True)
     has_inspector = bool(
         find_elem(elems2, text_sub="复制路径")
-        or find_elem(elems2, text_sub="关闭详情")
+        or find_elem(elems2, text_sub="复制资产")
         or find_elem(elems2, text_sub="移入废纸篓")
         or find_elem(elems2, text_sub="添加标签")
         or find_elem(elems2, text_sub="smoke-ocean")
@@ -267,13 +267,7 @@ try:
         raise RuntimeError(f"点击画廊卡片后未检测到右侧检查器控件，请查看 {artifact_dir / 'state-03-inspector-open.json'}")
     print(f"  [OK] 点击卡片后右侧检查器已正常展开（元素数={len(elems2)}，截图={shot2}）")
 
-    # 动作 3：关闭检查器恢复宽工具栏（强制刷新截图帧以同步最新坐标），聚焦搜索框并验证过滤结果从 5 变为 1
-    close_insp = find_elem(elems2, exact_label="关闭检查器")
-    if close_insp:
-        click_elem(close_insp)
-        time.sleep(0.5)
-        st2, elems2, _ = observe("03b-inspector-closed", save_shot=True)
-
+    # 动作 3：聚焦搜索框并验证过滤结果从 5 变为 1
     search_node = find_elem(elems2, role_sub="textfield", text_sub="搜索") or find_elem(elems2, role_sub="textfield")
     if not search_node:
         raise RuntimeError("未定位到顶栏搜索输入框")
@@ -310,15 +304,15 @@ try:
         raise RuntimeError(f"搜索 smoke-ocean 后未见到过滤结果与格式计数（search={search_after}, png_one={bool(png_one)}, clear_btn={bool(clear_btn)}），请查看 {artifact_dir / 'state-04-search.json'}")
     print(f"  [OK] 搜索框输入 smoke-ocean 并命中过滤（PNG 1={bool(png_one)}，清空筛选={bool(clear_btn)}，截图={shot3}）")
 
-    # 动作 4：切到「待整理」验证多视图切换无崩溃
-    triage_btn = find_elem(elems3, exact_label="待整理")
-    if triage_btn:
-        click_elem(triage_btn)
+    # 动作 4：切到「去重」验证多视图切换无崩溃
+    dedup_btn = find_elem(elems3, exact_label="去重")
+    if dedup_btn:
+        click_elem(dedup_btn)
         time.sleep(0.6)
-        _, elems_triage, shot_triage = observe("05-triage", save_shot=True)
-        if len(elems_triage) < 10:
-            raise RuntimeError("切到「待整理」后页面元素异常缺失")
-        print(f"  [OK] 切到「待整理」视图正常渲染（元素数={len(elems_triage)}，截图={shot_triage}）")
+        _, elems_dedup, shot_dedup = observe("05-dedup", save_shot=True)
+        if len(elems_dedup) < 10:
+            raise RuntimeError("切到「去重」后页面元素异常缺失")
+        print(f"  [OK] 切到「去重」视图正常渲染（元素数={len(elems_dedup)}，截图={shot_dedup}）")
 
     # 动作 5：外部修改「全部」（files/）里的 Markdown，确认运行态稳定不崩溃
     (inbox_dir / "smoke-guide.md").write_text("# 冒烟测试指南\n\n已由外部脚本实时修改。\n", encoding="utf-8")
