@@ -2,7 +2,7 @@
 
 ## 1. 项目定位
 
-macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日常使用）：以屏幕顶部悬浮挂线与零 TCC 截屏接管为入口，结合统一可见数据目录（`~/assetry/`）+ 多文件夹原地挂载、Pond 四视图瀑布流、Apple Vision OCR、端侧语义混合检索、自定义平台收藏夹与安全插件槽，零负担管理截图、图片、链接、文档与笔记。
+macOS 优先的本地多模态资产底座与外部 Agent 共享记忆层（供秋老师单人日常使用）：以顶部悬浮挂线与零 TCC 截屏接管零摩擦收容，结合可见数据目录（`~/assetry/`）+ 多文件夹原地挂载、Pond 四视图瀑布流、Apple Vision OCR、混合检索、自定义平台收藏夹与本地 MCP，把原件保管、版本真相与视觉检视留在本机，将推理对话交给外部强 Agent。
 
 ## 2. 技术栈与常用命令
 
@@ -20,7 +20,7 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 - `cmd/assetry/`：主入口（`--check`、`--expand-notch`、`--start-hidden`、`--restore-screencapture`）。
 - `internal/core/`：`LibraryStore` 与 SQLite 读写，下辖 11 个单向子包：`appconfig`/`ocrhelper`/`model`/`libfs`/`ai`/`identity`/`schema`/`ingest`/`bridge`（独立不碰 DB）/`capture`（R7）/`pace`（纯叶子）。
 - `internal/facade/`：主线程串行能力门面（含书签导入）与无锁 `assetry-media://` 只读流式媒体服务。
-- `internal/plugin/`：插件标准 v1、受控 `assetry-plugin://` 与内置插件（`quicknote`/`diary`，R6）。
+- `internal/plugin/`：受控 `assetry-plugin://` 与内置扩展（`quicknote`/`diary`，R6；第三方插件生态已冻结）。
 - `internal/ui/`：应用总控、队列调度、挂载监听、Metal 挂线与双槽浮窗、Vue 主窗与 Untrusted 插件槽接线、`preferences.json`。
 - `frontend/` · `browser-extension/` · `ocr-helper/` · `test/` · `scripts/` · `docs/`（`architecture.md` 唯一架构权威，`progress.md` 唯一进度交接单，`specs/` 单功能规格）；`/references/` 与 `/dist/` 由 `.gitignore` 忽略、严禁提交。
 
@@ -51,7 +51,7 @@ macOS 优先的原生轻量灵感与本地资产管家（供秋老师单人日�
 - `git push`、删文件/目录、`reset --hard`、覆盖用户本地资产库、**新增第三方 Go/SwiftPM/npm 依赖（按已有锁文件恢复除外）** 必先征得用户明确同意；非主分支可按节点本地 `commit`，合入 `main` 前先出大白话摘要确认。
 - **桌面 UI 核查底线**：禁手改 `bin/`、`frontend/dist/` 与 `ocr-helper/.build/`；界面或挂线改动后除 `./scripts/verify.sh` 外，必重编并实际启动核查视觉与交互。
 - **本地桥接安全与失败零残留底线**（由 `bridge/server_test.go`、`verify.sh` 与扩展单测固化）：只监听 `127.0.0.1`、禁通配 CORS；配对仅存摘要且凭证落 `~/Library/Application Support/assetry/`；代下载严拒本机与内网；扩展禁申请 `cookies`/`webRequest`/`<all_urls>`；剪藏 POST 发出后禁跨端口重投，任一阶段失败须全链路回滚清暂存、零卡片零残留。
-- **不做护栏（v0.1）**：不做无限情绪板画布、多格式媒体压缩转码、视频剪辑/GIF 合成、云端账号与付费授权。
+- **不做护栏**：不做无限情绪板与手工拉线关系图、多格式媒体压缩转码、视频剪辑/GIF 合成、云端账号与付费授权、自研 Agent Loop/多角色 Bot 群聊、第三方插件生态、通用文本总结翻译与 AI 规则试跑。
 
 ## 8. 任务与演进约定
 

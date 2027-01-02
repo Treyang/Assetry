@@ -1,6 +1,6 @@
 # AsseTry
 
-macOS 优先的原生轻量灵感与本地资产管家——融合「屏幕顶部悬浮挂线 + 零 TCC 截屏接管 + 多文件夹原地挂载（`~/assetry/` 可见数据目录 + 外部目录零 `.assetry` 污染）」，区分「个人资产树 / 原始资料 / 独立收藏夹 / 截屏独立区」，专注随手收容、端侧 Apple Vision OCR、语义混合检索、安全插件槽与作品版本复用。
+macOS 优先的本地多模态资产底座与外部 Agent 共享记忆层——融合「顶部悬浮挂线 + 零 TCC 截屏接管 + 多文件夹原地挂载（`~/assetry/` 可见数据目录 + 外部目录零 `.assetry` 污染）」，区分「个人资产树 / 原始资料 / 独立收藏夹 / 截屏独立区」，专注零摩擦收容、Apple Vision OCR、混合检索、作品版本复用与面向外部 Agent 的本地 MCP 记忆出口。
 
 ## 技术栈
 
@@ -40,9 +40,9 @@ pnpm --dir frontend build && CGO_ENABLED=0 go build -o bin/assetry ./cmd/assetry
 
 - `cmd/assetry/`：Go 主程序启动入口与无头健康检查
 - `internal/core/`：核心领域聚合（`LibraryStore`）、Hub 多挂载、资产树与作品版本、精确/视觉去重、队列调度、对账与 SQL 读写，下设 11 个单向依赖子包：
-  - `appconfig/`（配置与目录指针）· `ocrhelper/`（Swift 常驻池协议）· `model/`（领域与平台模型）· `libfs/`（安全文件/快照/备份/废纸篓/挂载原语）· `ai/`（OpenAI 兼容客户端、模型池与规则）· `identity/`（ULID 与 `assetry://` URI）· `schema/`（SQLite V1–V7 迁移与 FTS5）· `ingest/`（后台可取消三段式收容）· `bridge/`（浏览器扩展本地桥接服务）· `capture/`（零 TCC 截屏接管）· `pace/`（系统负载节流）
+  - `appconfig/`（配置与目录指针）· `ocrhelper/`（Swift 常驻池协议）· `model/`（领域与平台模型）· `libfs/`（安全文件/快照/备份/废纸篓/挂载原语）· `ai/`（OpenAI 兼容客户端与收藏自动标题概要；规则试跑与多模型池待 036 瘦身清理）· `identity/`（ULID 与 `assetry://` URI）· `schema/`（SQLite V1–V7 迁移与 FTS5）· `ingest/`（后台可取消三段式收容）· `bridge/`（浏览器扩展本地桥接服务）· `capture/`（零 TCC 截屏接管）· `pace/`（系统负载节流）
 - `internal/facade/`：面向 Vue 主窗的主线程串行能力门面（含书签导入、去重、标签发现与作品导出）与无锁 `assetry-media://` 只读流式媒体服务
-- `internal/plugin/`：插件标准 v1 宿主引擎、受控 `assetry-plugin://` 协议与内置插件（`quicknote` / `diary`）
+- `internal/plugin/`：受控 `assetry-plugin://` 与内置扩展（`quicknote` / `diary`；第三方插件生态已冻结）
 - `internal/ui/`：应用总控、后台队列调度、挂载监听、原生 Metal 悬浮挂线与双槽迷你浮窗、Vue 3 主窗与 Untrusted 插件槽接线、偏好持久化
 - `frontend/`：Vue 3 + TS 单轨前端（Pond 设计系统与 `go:embed`）；`test/frontend/`：零新增依赖 `node --test` 单测与界面规范守卫
 - `ocr-helper/`：独立 Swift 6 Apple Vision OCR / Quick Look / 端侧嵌入 Helper

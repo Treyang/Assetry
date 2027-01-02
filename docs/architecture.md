@@ -292,15 +292,14 @@ CREATE UNIQUE INDEX idx_items_rel_path
 
 - **软件更新契约（`internal/core/store.go`）**：`UpdateService` 定义检查/下载/安装契约，默认注入 `UnconfiguredUpdateService` 如实反馈「尚未接入」，绝不伪造「已是最新」。
 - **偏好持久化（`internal/ui/preferences.go`）**：`preferences.json` 存本地账户档案、外观（Pond 浅/暗/跟随系统、15 色强调色、字体与字号缩放）、画廊模式/密度/卡片大小、挂线配置、收藏平台表、截屏清理周期与保存搜索/规则组（`tags`/`tags_any`/`tags_not`），严禁界面状态回流 `internal/core`。
-- **AI 功能规则与三段式单条试跑（`internal/core/ai/settings.go`、`internal/core/ai.go`）**：内置不可删「内容蒸馏」种子规则与可增删自定义规则（产出限定 `meta` 或 `note_append`，绝不抢写标题）；试跑分三段：`PrepareAIRuleTrial`（主线程抓取全组成员快照与 OCR 文本）→ `RunAIRuleTrial`（worker 纯联网预览，不写库）→ `ApplyAIRuleTrial`（用户确认后在单事务内带 CAS 落库：`meta` 写入 `external_meta.ai_outputs[rule_id]` 并校验 16KB 上限；`note_append` 对 X 帖以 `ExtractGroupUserNote` 为基底、旧库帖先保全原帖正文到 `external_meta.text` 再同步写全组成员与重建 FTS）。
+- **AI 功能规则与三段式单条试跑（`internal/core/ai/settings.go`、`internal/core/ai.go`；2027-01-02 已拍板于 [036 P0-A](specs/036-slim-cleanup-and-mcp-intake.md) 整体移除）**：现存实现含内置「内容蒸馏」规则与自定义规则三段试跑（`PrepareAIRuleTrial` → `RunAIRuleTrial` → `ApplyAIRuleTrial`），待 036 清理落地后撤销本项。
 
 ### 4.12 AI 完整标题与概要、多选参数模型池（012）
 
 - **标题与完整概要双输出闭环（`internal/core/ai/client.go`、`internal/core/ai.go`）**：
   - `AITitleSummaryClient.SummarizeTitleAndSummary`（兼容既有 `SummarizeTitle` 替身）单次请求结构化返回精炼标题与完整概要（上限 1200 字，支持 JSON / Markdown 代码块 / 多行纯文本容错解析）；领取任务自动读入组内 `ocr_text`，并按所选模型的 `ContextWindow`、`MaxOutputTokens`、`ReasoningEffort`、`Temperature` 动态调整输入与输出上限。
   - 概要落盘于 `external_meta.ai_summary`（零 SQLite 迁移），`BuildItemFTSBody` 同时索引 `AISummary` 与 `AIOutputs`；已总结条目在批量总结时自动跳过；帖子流卡片（`CollectionsFeed.vue`）不展示多余 AI 状态标，右侧检查器（`InspectorPanel.vue`）展示「AI 概要」与「AI 规则产出」，锁定标题时走 `SummaryOnly=true` 仅更新概要。
-- **多选参数模型池（`internal/core/ai/settings.go`、`SettingsModal.vue`）**：
-  - `AIProvider.EnabledModels []AIEnabledModel`（v2 向后兼容可选字段）支持单模型独立配置 `Alias`、`ContextWindow`（`1024..2000000`，默认 `32000`）、`MaxOutputTokens`（`64..65536`，默认 `1024`）、`ReasoningEffort`、`Temperature`（`0..2`）与 `SupportsVision`；下游功能统一从 `AISettings.AllEnabledModels()` 选定模型并自动携带配置参数。
+- **多选参数模型池（`internal/core/ai/settings.go`、`SettingsModal.vue`；2027-01-02 已拍板冻结并于 [036 P0-A](specs/036-slim-cleanup-and-mcp-intake.md) 瘦身）**：现存 `AIProvider.EnabledModels` 支持单模型独立配置与 6 功能绑定；后续保留收藏夹自动标题/概要与极简「`BaseURL + API Key + 默认模型`」，向后兼容读取历史 `ai-config.json` v2 不丢失密钥。
 
 ### 4.13 缩略图自愈、可见优先与卡片媒体降级（019）
 
@@ -466,11 +465,11 @@ flowchart LR
 - **离线与兼容**：挂载不可达时仅该挂载置 `offline`，条目只读保留、不标缺失不清表，可「重新指定位置」（校验 `dev/inode` 或抽样 `sha256`）；「移除文件夹」仅软标记，原磁盘文件零改动。已有老 V3 资产库采用主页非阻塞横幅 → 只读 ≤5 样本预演 → 只读导入为「旧资产库」挂载，旧库磁盘零写入可回滚，并通过 `mounts.legacy_library_uid` 兼容旧 `assetry://` URI。
 - 具体实施规格与 SQLite V4 DDL 见 `docs/specs/014-multi-mount-direct-home.md`。
 
-### 8.3 MCP 进程边界与权限分级（v0.3 / v0.3.1）
+### 8.3 MCP 进程边界与权限分级（2027-01-02 收敛至 P0 / [036](specs/036-slim-cleanup-and-mcp-intake.md)）
 
-- MCP 支持增删改查，按级授权（详见 `docs/vision-and-architecture.md` 5.3）：L0 读取（配对后默认，受资产区 `agent_visible` 限制）；L1 新增与标注（默认直接执行、记录、可撤回）；L2 修改、跨区移动、移入废纸篓、提交蒸馏产物、批量操作（始终 `propose → 人工批准 → 执行 → 可撤回`）；硬删除、写入或删除 `read_only` 挂载内文件、修改资产区规则与权限一律禁止。远程客户端默认只授予 L0。
-- 进程模型定为「`stdio` 薄代理 → App 内 `127.0.0.1` 服务」：复用第七节桥接的配对、令牌鉴权与限流，每个客户端单独配对并记录授权级别；`stdio` 进程不得直接读写 SQLite；App 未运行时返回明确错误。
-- 已核实 `mygo/plugins/sqlite` v0.10.0 支持 `OpenOptions.ReadOnly`（`database.go:34`），App 进程内可另开只读连接专供 MCP / 桥接查询，不必让查询经 `RunOnMain` 与界面争用主线程；写操作仍只走主线程。
+- **首版最小边界（T06）**：收敛为 **5 个 L0 只读原子工具**（`search_assets`、`find_similar_images`、`get_asset_detail`、`list_works`、`get_work_context`，支撑外部强 Agent 执行多步 Agentic Search）+ **1 个 Staging 提案工具**（`propose_work_intake`，推入「待确认收稿箱」并携带 15–30 字客观画面短描述 `visual_caption`，由用户在主窗花 3 秒确认后才写入 V7 快照与 FTS5）。严禁静默写正式资产树、严禁硬删除、严禁写入 `read_only` 挂载，默认隔离收藏夹与截屏挂载。L1/L2 批量变更与远程 MCP 暂不做，按真实使用需求再评估。
+- **进程模型**：维持「`stdio` 薄代理（`assetry --mcp-stdio`）→ App 内 `127.0.0.1` 服务」：复用第七节桥接的动态端口、配对、令牌鉴权与限流，每个客户端单独配对；`stdio` 进程不得直接读写 SQLite；App 未运行时返回明确中文错误。
+- **无锁并发读取**：已核实 `mygo/plugins/sqlite` v0.10.0 支持 `OpenOptions.ReadOnly`（`database.go:34`），App 进程内另开只读连接专供 MCP / 桥接查询，不经 `RunOnMain` 与界面争用主线程；写提案与确认落盘统一走主线程。
 - **外部 Agent 消费指引（原链接指路 vs 图片直读）**：凡带网页原链接（`source_url`）的卡片，其网页信息可作为外部 Agent 调用个人资产时的「指路提示」，便于按需跳转查阅完整视频、动态网页或上下文；对于图片类型卡片（`kind=image`），本地图片本身即为具体内容，外部 Agent 默认直接读取图片（或不可变快照），无需跳转到对应网页，除非当前任务明确需要网页上下文、作者信息或补充素材等其他操作。
 
 ### 8.4 稳定资产身份（V3，已落地）
@@ -478,11 +477,10 @@ flowchart LR
 - 每个条目已拥有永久不变的 `uid`（26 位大写 Crockford ULID），`meta` 与 `.assetry/library-id` 记录 `library_uid`（格式 `assetry://<library_uid>/<uid>`，支持大小写不敏感校验与 `LibraryStore.ItemByUID` 查询）；自增 `id` 仅作库内主键。
 - 改名、移动、对账识别改名、编辑元数据、删除撤回、失联重连与书签重同步均保持原 `uid` 不变；005 后台取消或被拒时不分配 `uid`。多挂载（v0.5）下整库目录克隆带来的同 `library_uid` 碰撞记为 V3 已知边界，留待 v0.5 多挂载阶段处理。
 
-### 8.5 资产区与蒸馏落盘关卡（v0.4）
+### 8.5 能力沉淀与产物落盘原则（2027-01-02 轻量化修订）
 
-- 资产区 = 一个外部挂载或主库内子目录；由用户定义是否蒸馏、按材料类型的规则、产物目的地、审批模式与 `agent_visible`，以预设模板提供。定义存主库 `.assetry/zones/`、`.assetry/rules/`。
-- 内置模型与外置 Agent 的产物都先写 `.assetry/staging/`，经确定性校验（schema、来源 `uid` 存在且对提交方可见、目的地可写、仅 Markdown、大小与文件名、去重）后落盘；内部产物直接为 `auto`，外部产物进审批箱，批准后为 `curated`。`read_only` 挂载不能作为目的地。
-- 产物标记 `role: derived`，默认不再被蒸馏；`derivations` 血缘表由扫描 frontmatter 生成、可重建。具体字段在 v0.4 spec 中拍板。
+- 取消原规划的后台自动蒸馏流水线与复杂资产区规则引擎；默认不在后台自动批量改写或提炼资产。
+- 当同类作品经多次真实复用后，由用户主动让外部 Agent 基于真实正反例沉淀为极简 Markdown 或 Skill（T09），经人工确认后才落盘可写挂载，保留来源 `uid`；`read_only` 挂载禁止写入。
 
 ### 8.6 启动与恢复行为（014 修订：直进主页）
 
@@ -520,7 +518,7 @@ flowchart LR
 ### 10.2 标准化插件规范 v1 与 Content 主窗方案 A（M2）
 
 - **内置扩展外观**。UI 层把 `frontend.PondFS` 注入插件协议处理器，只有内置日记和快捷便签可从各自同源路径加载主窗的颜色、排版令牌、离线字体与 `pond.js`。`host.info` 和 `theme` 事件提供明暗模式、强调色、字体与字号，跟随系统时由页面监听系统外观，便签小窗再次显示时重新读取。日记默认显示顶部周历和全宽正文，年、月、周可切换，待办与统计互斥展开。便签板与挂线小窗共用带版本校验的私有 KV。
-- **独立插件底座（`internal/plugin/`，受 `verify.sh` R6 守卫约束）**：仅依赖 stdlib、`core/model`/`appconfig`/`identity`/`libfs`/`mygo` 根包，严禁反向依赖 `internal/core` 根包、`internal/facade`、`mygo/ui` 或 SQLite；全部业务操作经 `HostBackend` 窄接口投递主线程。
+- **独立插件底座（`internal/plugin/`，受 `verify.sh` R6 守卫约束；第三方生态于 2027-01-02 正式冻结）**：仅依赖 stdlib、`core/model`/`appconfig`/`identity`/`libfs`/`mygo` 根包，严禁反向依赖 `internal/core` 根包、`internal/facade`、`mygo/ui` 或 SQLite；全部业务操作经 `HostBackend` 窄接口投递主线程。现有架构仅用于维持内置「日记」与「快捷便签」稳定运行，不再对外扩展插件生态或社区适配。
 - **清单、双层数据与权限边界**：`manifestVersion: 1` 声明 4 类扩展点（`notchEntries` / `sidebarPages` / `mountViews` / `inspectorSections`，每类 ≤ 4）与最小权限白名单（`kv:own` / `assets:read` / `assets:write` / `notch:badge`）。用户可见资产经 SDK 写入可写挂载真实文件（并由主线程回调原子登记 `owned.json`，仅允许更新己方条目）；插件私有 KV 托管于 `~/assetry/.assetry/plugin-data/<id>/kv.json`（≤ 1 MiB / ≤ 1000 键，互斥锁 + `revision` CAS 事务 + 损坏 `.corrupt-` 留证），严禁污染用户挂载目录。外部插件首次启用或扩权须经权限确认弹窗。
 - **严格沙箱与 Content 主窗方案 A（`internal/ui/app.go`、`plugin_wiring.go`）**：主窗升级为 Content 型窗口承载受信 `vueWebView` + 单一复用 `Untrusted: true` 插件槽 `ui.WebView`（每插件独立 `Session` + `ContentRules` 阻断外网与 `assetry-app`/`assetry-media` + 导航/开窗/下载/权限四拒 + 30s `about:blank` / 5 分钟销毁回收）；`frontend/src/` 严禁 `assetry-plugin:`（`verify.sh` 强守卫；`iframe` 例外仅限受信主窗内本地 HTML 条目的沙箱预览——无 `allow-same-origin`、CSP 禁网，见 9.1，插件槽仍绝对禁止 iframe）；RPC 经 `assetry-plugin://<id>/__host/v1/rpc` 强制核对 `CallerPage(ctx)` 身份与 URL host、未知错误脱敏、`notch:badge` 强制限定本插件已声明 `badge:true` 入口；官方内置样板插件「快捷便签（`dev.assetry.quicknote`）」经 `go:embed` 走同一 Untrusted 通道全链路验真。
 
@@ -550,19 +548,18 @@ flowchart LR
 - **三维负载节流（`internal/core/pace/`，受 `verify.sh` 叶子包守卫约束）**：每 5s 通过 purego/sysctl/IOKit/Foundation 采样内存压力（`kern.memorystatus_vm_pressure_level`）、电池态、热状态（含 20s 冷却缓冲）与窗口聚焦/隐藏态。高温、内存高压或窗口隐藏触发 `paused` 暂停后台队列；失焦（`2.5x`）、电池（`2.5x`）或 `fair` 热态（`2x`，封顶 `4x`）触发 `reduced` 延后重泵（经 `paceDelayedGrant` 一次性放行窗口，避免失焦卡死挂线收容或定时器死循环），同步向前端派发 `assetry:pace-changed` 控制 `html[data-motion-paused]`。
 - **SQLite V6 派生表与视觉防闪**：`V1–V6` DDL 冻结不变；`V5 → V6` 强制生成独立不轮转 `pre-v6` 备份，单事务幂等建 3 张派生表（`item_visual`、`item_triage`、`item_embeddings`，`ON DELETE CASCADE`），不 `ALTER` 宽化 `items` 主表。Go 侧纯标准库生成 4×3 BlurHash 与 4096 桶 Top5 主色板；前端提供 32×32 BlurHash 惰性解码（单卡 ~0.14 ms）与 `useHeldImage` 双层暂留防闪切图（250ms 封顶；021 移除死锁的原图高清解码队列并改为首帧交由 DOM 直载、卸载与换源 URL 严格校验）。
 
-### 11.3 每日重温与确定性规则铁律（`internal/core/store_ops.go`、`RediscoverStrip.vue`）
+### 11.3 每日重温与确定性规则铁律（已拍板于 [036 P0-A](specs/036-slim-cleanup-and-mcp-intake.md) 移除）
 
-- **每日重温与规则白名单**：`RediscoverItems` 按 `日期 + library_uid` 确定性抽取 30 天前旧资产并支持 30 天内关闭去重；AI 规则与智能视图硬性拒绝引用异步派生字段（`ai_summary`/`ocr_status`/`embedding`/`dominant_colors` 等）；原有「待整理分诊」独立视图页已随极简侧栏收口移除，保留后端状态表与重温能力。
+- 018 阶段落地的分诊与每日重温（`RediscoverStrip.vue`、`GetRediscover`/`DismissRediscover` 及 `core` 业务方法）已确认在生产场景无实用价值，将于 `036` P0-A 清理移除；历史冻结 V6 `item_triage` 建表 DDL 保持不变。
 
-### 11.4 基础 AI 动作与安全写回（`internal/core/ai/client.go`、`internal/core/ai.go`、`AIActionPanel.vue`）
+### 11.4 基础 AI 动作与安全写回（已拍板于 [036 P0-A](specs/036-slim-cleanup-and-mcp-intake.md) 移除）
 
-- **预设与按需三动作**：内置 OpenAI 兼容 / Ollama（`127.0.0.1:11434/v1`）/ LM Studio（`127.0.0.1:1234/v1`）预设；提供总结、翻译、提炼要点三动作，长文自动分块 map-reduce，剥离 `<think>` 思考段，全链路经受控请求管线执行 SSRF 与密钥脱敏守卫；面向环回地址的交互式请求经 `aiInteractiveLocal` 互斥暂停后台摘要队列防争抢本地算力。
-- **Diff+CAS 与原帖守卫**：`ApplyAIActionNote` 强制校验 `checkItemMetadataWritable`、X 帖原帖正文守卫与 `preserveLegacyXPostMeta` 保全、SQL 级 CAS（`meta` 表 `NOT NULL` 约束守卫 + `ErrAIActionNoteConflict`）与同事务 FTS 重建；`SaveAIActionMarkdown` 复用工作台原语落盘在线可写挂载并写 `derived_from` 双向血缘。
+- 018 阶段落地的检查器三动作（总结/翻译/提炼要点，`AIActionPanel.vue` 与对应后端动作接口）已确认由外部对话工具承担、将于 `036` P0-A 清理移除；收藏夹自动标题与概要队列及极简 `BaseURL + API Key + 默认模型` 配置予以保留。
 
 ### 11.5 双引擎语义嵌入与 RRF（k=60）混合检索（`ocr-helper/.../Embedder.swift`、`internal/core/embeddings.go`、`facade`）
 
 - **双引擎策略与向量空间隔离**：文本嵌入优先使用配置的 Ollama/API `/v1/embeddings`，离线或未配置时无缝回退 Swift `NLContextualEmbedding(.simplifiedChinese)`（持锁串行推理规避 CoreML 多线程崩溃，中英共享 512 维统一空间；仅当本机缺失中文模型资产时回退 `.english` 并独立标示 `swift:nl-contextual-en-v1`）；图片特征走 `VNGenerateImageFeaturePrintRequest`（`swift:vn-featureprint-v1`）。API 回退 Swift 时按真实 `actualModelKey` 落库并对主目标模型记失败标记防止队列重复领取死循环；`writeItemEmbedding` 强制同 `(space, model_key)` 维度一致性守卫。
-- **无锁量化矩阵与 RRF 融合**：向量以 `int8 + float32 scale` BLOB 落盘 `item_embeddings`，内存按 `atomic.Pointer[EmbeddingIndexSnapshot]` 无锁发布，纯 Go 分片并发暴力点积在 Apple M4 上 10k×1024 实测 **1.78 ms/op**；收藏检索在 `searchMode='hybrid'` 下与中文 FTS5 按标准 RRF（`Σ 1/(60 + rank)`）融合排序，前端采用 120ms 关键词首出 + 300ms/回车语义重排两段式策略，检查器提供 `GetSimilarItems` 相似素材推荐。
+- **无锁量化矩阵、RRF 融合与跨模态检索边界**：向量以 `int8 + float32 scale` BLOB 落盘 `item_embeddings`，内存按 `atomic.Pointer[EmbeddingIndexSnapshot]` 无锁发布，纯 Go 分片并发暴力点积在 Apple M4 上 10k×1024 实测 **1.78 ms/op**；检索在 `searchMode='hybrid'` 下与中文 FTS5 按标准 RRF（`Σ 1/(60 + rank)`）融合排序，前端采用 120ms 关键词首出 + 300ms/回车语义重排两段式策略，检查器提供 `GetSimilarItems` 相似素材推荐。**已知边界与补齐路径**：文本 `NLContextualEmbedding` 与图片 `VNFeaturePrint` 空间相互独立（后者仅做以图搜图），[036](specs/036-slim-cleanup-and-mcp-intake.md) 起通过 MCP 叠加外部强 Agent 多步 Agentic Search，并在收稿确认时写入 15–30 字客观画面短描述（`external_meta.visual_caption` 进 FTS5），零本地模型成本补齐无字图片的自然语言检索。
 
 ## 十二、021 瀑布流丝滑度与画廊全链路性能优化（2026-12-13）
 
@@ -662,3 +659,4 @@ flowchart LR
 - `GetWorkDesk` 读取作品和待选资料。主线程解析范围，调用线程核对文件摘要。变更或缺失明确标出，接受变化仅更新引用。`EditWork` 复核库、修订号、来源与版本，保存过程和判断不改精选。选稿与跨文件修订把指定来源的快照写到主成果的 V7 版本链，作品记录与版本、树位置同事务提交。取消精选保留历史。
 - 保存新资料及精选前复核挂载写权限，跨文件修订同时检查主成果和来源。固定版本前核验快照。精确去重与视觉相似合并均保护作品引用的条目，取消精选后仍有效。
 - `ExportWork` 由用户选目标目录，按展示版或单次指定的历史版本读取校验副本，仅复制勾选的手稿和判断，附 Markdown 说明。文件在独立新目录内排重，失败清理本次输出，不覆盖已有路径。导出不改变固定版、原件或作品。
+- **后续演进（[036](specs/036-slim-cleanup-and-mcp-intake.md) & T07）**：先接入 T06 本地 MCP `propose_work_intake` 待确认收稿箱与主窗 3 秒白盒确认流，并在真实作品数据积累后由 T07 升级为纯数据自动渲染的车厢版本视图（不做手工画布拖拽或自由关系图谱）。
