@@ -29,6 +29,5 @@ onBeforeUnmount(() => { observer?.disconnect(); release() })
 </script>
 <template><span ref="host" class="media-time">{{ duration }}</span></template>
 <style scoped>
-.media-time { position: absolute; bottom: 6px; right: 6px; font-size: var(--ds-text-micro); border-radius: var(--ds-radius-sm); color: white; pointer-events: none; z-index: 3; }
-.media-time:not(:empty) { padding: 2px 5px; background: rgb(0 0 0 / 55%); }
+.media-time { position: absolute; bottom: var(--ds-space-sm); right: var(--ds-space-sm); z-index: 3; }
 </style>

@@ -164,5 +164,5 @@ onBeforeUnmount(() => { stopVideo(); document.removeEventListener('visibilitycha
 .load-more-hint { padding: 16px; text-align: center; color: var(--ds-foreground-secondary); font-size: var(--ds-text-mini); }
 @media (max-width: 860px) { .post-card { gap: 12px; padding: 12px 16px; } .post-thumb { flex-basis: 96px; width: 96px; } }
 .post-thumb video { position: absolute; inset: 0; object-fit: cover; height: 100%; width: 100%; z-index: 2; }
-.post-format { position: absolute; top: 6px; right: 6px; background: rgb(0 0 0 / 52%); padding: 2px 5px; color: white; font-size: var(--ds-text-micro); border-radius: var(--ds-radius-sm); z-index: 3; }
+.post-format { position: absolute; top: var(--ds-space-sm); right: var(--ds-space-sm); z-index: 3; }
 </style>

@@ -373,6 +373,23 @@ test('AssetTreeHome 与 AssetVersionStrip：正式主页空态无演示数据，
   })
 })
 
+test('独立栏的扩展保留真实图标，切到设置时不再同时选中上一个扩展', async () => {
+  const PrimaryRail = await loadSSRComponent('components/PrimaryRail.vue')
+  const icon = 'data:image/svg+xml;base64,' + readFileSync(new URL('../../internal/plugin/builtin/diary/icons/diary.svg', import.meta.url)).toString('base64')
+  const page = { key: 'diary/day', title: '日记', pluginId: 'diary', pageId: 'day', page: 'index.html', icon }
+  for (const settingsOpen of [false, true]) {
+    const html = await renderToString(vue.createSSRApp(PrimaryRail, {
+      activeSection: 'extensions', activePluginKey: page.key, pages: [page], settingsOpen, loading: false, hasNoticeDot: false,
+    }))
+    const buttons = html.match(/<button\b[^>]*>/g) ?? []
+    const current = buttons.filter(button => button.includes('aria-pressed="true"'))
+    assert.equal(current.length, 1)
+    assert.ok(current[0].includes(settingsOpen ? 'aria-label="打开设置"' : 'aria-label="日记"'))
+    assert.equal(html.split(icon).length - 1, settingsOpen ? 1 : 2)
+    assert.match(html, /class="extension-list" inert/)
+  }
+})
+
 test('PrimaryRail 与 SidebarNav：主级导航与次级分层面板按选中项切换，且待整理已移除', async () => {
   const PrimaryRail = await loadSSRComponent('components/PrimaryRail.vue')
   const railHtml = await renderToString(vue.createSSRApp(PrimaryRail, {

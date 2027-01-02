@@ -20,6 +20,19 @@ svg { display: block; }
   .scroller::-webkit-scrollbar-thumb { background: var(--ds-surface-tertiary); border-radius: var(--ds-radius-full); border: 2px solid transparent; background-clip: content-box; }
   .scroller::-webkit-scrollbar-track { background: transparent; }
 }
+/* 叠在任意缩略图上的白字共用遮光底，未读到时长时不生成角标。 */
+.badge.is-format, .post-format, .media-time:not(:empty) {
+  background: var(--ds-media-background);
+  color: white;
+  border-radius: var(--ds-radius-sm);
+  padding: var(--ds-space-2xs) var(--ds-space-sm);
+  font-size: var(--ds-text-micro);
+  font-weight: var(--ds-weight-medium);
+  line-height: var(--ds-leading-micro);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--ds-space-sm); min-height: var(--ds-size-md); padding: var(--ds-space-sm) var(--ds-space-lg); border-radius: var(--ds-radius-md); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-small); font-weight: var(--ds-weight-medium); white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), border-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
 .semantic-toggle, .kind-label, .search-shell input, .theme-mode-control button, .provider-tabs button, .rule-tabs button, .preset-btn, .avatar-tones label { font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }

@@ -31,7 +31,7 @@ function pin() {
 watch(() => props.pages?.length, count => {
   if (!count) { pinned.value = false; toggle(false) }
 })
-const active = computed(() => props.pages?.find(page => page.key === props.activePluginKey))
+const active = computed(() => props.settingsOpen ? undefined : props.pages?.find(page => page.key === props.activePluginKey))
 function mask(page?: PluginSidebarEntry) {
   return page && /^data:image\/svg\+xml;base64,[\w+/]+=*$/.test(page.icon) ? { maskImage: 'url(' + page.icon + ')' } : null
 }
@@ -90,13 +90,13 @@ onUnmounted(() => {
         @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)">
         <button type="button" class="rail-btn" :class="{ 'is-active': active }" :aria-pressed="pinned"
           aria-label="扩展" :data-tooltip="active?.title || '扩展'" :aria-expanded="expanded" @click="pin">
-          <span v-if="mask(active) && !expanded" class="page-icon" :style="mask(active)" />
+          <span v-if="mask(active) && !expanded" class="page-icon"><span :style="mask(active)" /></span>
           <IconSvg v-else name="grid" :size="16" />
         </button>
         <div class="extension-list" :inert="!expanded">
           <button v-for="page in pages" :key="page.key" type="button" class="rail-btn" :aria-label="page.title"
-            :data-tooltip="page.title" :aria-pressed="page.key === activePluginKey" @click="toggle(false); emit('open-plugin-page', page)">
-            <span v-if="mask(page)" class="page-icon" :style="mask(page)" />
+            :data-tooltip="page.title" :aria-pressed="page.key === active?.key" @click="toggle(false); emit('open-plugin-page', page)">
+            <span v-if="mask(page)" class="page-icon"><span :style="mask(page)" /></span>
             <IconSvg v-else name="grid" :size="16" />
           </button>
         </div>
@@ -118,7 +118,7 @@ onUnmounted(() => {
 .primary-rail { position: relative; z-index: 45; width: 44px; height: calc(100% + 8px); display: flex; flex-direction: column; align-items: center; gap: var(--ds-space-2xs); padding: 8px 0 0; background: transparent; overflow: visible; user-select: none; }
 .rail-brand { position: relative; width: 32px; height: 32px; flex-shrink: 0; border-radius: var(--ds-radius-md); background: transparent; color: var(--ds-accent-contrast); display: inline-flex; align-items: center; justify-content: center; transition: opacity var(--ds-duration-fast) var(--ds-easing-standard), transform var(--ds-duration-release) var(--ds-easing-spring-ui); }
 .rail-brand:hover { opacity: .9; }
-.rail-brand.is-active { box-shadow: 0 1px 2px rgb(0 0 0 / 16%), 0 0 0 1px var(--ds-border-strong); }
+.rail-brand.is-active { box-shadow: var(--ds-shadow-control), 0 2px 3px var(--ds-shadow-color); }
 /* 与主界面顶部横向界线 (--window-bar-height: 48px) 精确共线：8px padding + 32px brand + 2px gap + 5.5px margin-top + 0.5px 半高 = 48px */
 .rail-divider { flex: none; width: 18px; height: 1px; margin: 5.5px 0 var(--ds-space-xs); border: 0; background: var(--ds-border-strong); }
 .rail-group,
@@ -126,10 +126,10 @@ onUnmounted(() => {
 .rail-spacer { flex: 1; }
 .rail-btn { position: relative; width: var(--ds-size-md); height: var(--ds-size-md); flex-shrink: 0; border-radius: var(--ds-radius-md); color: var(--ds-foreground-tertiary); background: transparent; display: inline-flex; align-items: center; justify-content: center; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard), box-shadow var(--ds-duration-fast) var(--ds-easing-standard), transform var(--ds-duration-release) var(--ds-easing-spring-ui); }
 .rail-btn:hover { background: var(--ds-surface-primary); color: var(--ds-foreground-primary); }
-.rail-btn.is-active { background: var(--ds-background-primary); color: var(--ds-foreground-primary); box-shadow: var(--ds-shadow-border), var(--ds-shadow-low); }
+.rail-btn.is-active { background: var(--ds-background-primary); color: var(--ds-foreground-primary); box-shadow: var(--ds-shadow-border), inset 0 1px 0 var(--ds-rail-highlight), 0 2px 3px var(--ds-shadow-color); }
+:where([data-theme='dark']) .rail-btn.is-active { background: var(--ds-background-elevated); box-shadow: var(--ds-shadow-control); }
 /* 截屏拖到「资产库」图标上的明确高亮态：与侧栏文件夹投放共用同一视觉语言 */
 .rail-btn.is-drop-target { background: var(--ds-accent-tint); color: var(--ds-accent-foreground); box-shadow: inset 0 0 0 1px var(--ds-accent); }
-[data-theme='dark'] .rail-btn.is-active { background: var(--ds-background-elevated); box-shadow: var(--ds-shadow-control); }
 /* Pond 悬浮短词气泡：仅显示主词，不展示快捷键 */
 .rail-dot { position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; border-radius: var(--ds-radius-full); background: var(--ds-accent); box-shadow: 0 0 0 1.5px var(--ds-background-secondary); }
 @media (prefers-reduced-motion: no-preference) { html:not([data-motion-paused='true']) .rail-btn.is-spinning :deep(.ds-refresh) { animation: ds-rotate .8s linear infinite; }html:not([data-motion-paused='true']) .rail-btn:active, html:not([data-motion-paused='true']) .rail-brand:active { transform: scale(.94); transition-duration: var(--ds-duration-press); } }
@@ -138,15 +138,39 @@ onUnmounted(() => {
   background: var(--ds-background-secondary);
   box-shadow: inset 0 0 0 var(--ds-border-width) var(--ds-border-subtle);
 }
-.rail-btn :deep(.icon-svg), .rail-brand img { filter: drop-shadow(0 1px 0 rgb(255 255 255 / 60%)) drop-shadow(0 1px 1px rgb(0 0 0 / 14%)); }
-.extension-tray.expanded :deep(.icon-svg), .page-icon, [data-theme="dark"] .rail-btn :deep(.icon-svg) { filter: drop-shadow(0 1px 1px rgb(0 0 0 / 36%)); }
 .primary-rail::before { content: ""; position: absolute; inset: 0 0 100px; z-index: -1; }
 .rail-footer { width: 44px; height: 92px; justify-content: center; flex: none; }
-.extension-tray { width: 36px; padding: 2px; border-radius: 9px; transition: background-color 180ms ease, box-shadow 180ms ease; }
-.extension-tray.expanded { background: linear-gradient(#363944, #21232b 36%, #1c1e25); box-shadow: inset 0 1px 1px #ffffff48, inset 0 -1px 1px #0008, 0 2px 3px #0003; }
-.extension-tray.expanded .rail-btn { color: #fff; background: transparent; box-shadow: none; }
-.extension-tray.expanded .rail-btn:is(:hover,:focus-visible,[aria-pressed=true]) { background: #ffffff24; }
-.extension-list { display: flex; flex-direction: column; overflow: auto; scrollbar-width: none; max-height: 0; opacity: 0; transition: max-height 180ms ease, opacity 180ms ease; }
+
+/* 遮罩只裁切内层，外层与 Kubai 图标共享投影。 */
+.rail-btn :deep(.icon-svg), .page-icon { filter: var(--ds-rail-icon); }
+.rail-brand img { filter: drop-shadow(0 1px 1px var(--ds-shadow-color)); }
+.page-icon, .page-icon > span { display: block; width: 16px; height: 16px; }
+.page-icon > span { background: currentColor; mask-size: contain; mask-repeat: no-repeat; mask-position: center; }
+
+.extension-tray { width: 36px; padding: var(--ds-space-2xs); border-radius: 9px; }
+.extension-tray.expanded {
+  --ds-rail-icon: var(--ds-rail-icon-light);
+  background: linear-gradient(115deg, var(--ds-rail-rim), var(--ds-rail-tray) 44%, var(--ds-rail-base));
+  box-shadow: inset 0 1px 0 var(--ds-rail-highlight), inset 0 -1px 1px var(--ds-rail-shade),
+    0 1px 2px var(--ds-rail-shade), 0 4px 6px -2px var(--ds-shadow-color);
+}
+.extension-tray.expanded .rail-btn {
+  color: var(--ds-rail-ink); background: transparent; box-shadow: none;
+  outline-offset: -2px; outline-color: currentColor;
+}
+.extension-tray.expanded .rail-btn:hover { background: var(--ds-media-surface-secondary); }
+.extension-tray.expanded > .rail-btn[aria-pressed=true] {
+  background: var(--ds-media-surface-primary);
+  box-shadow: inset 0 1px 2px var(--ds-rail-shade);
+}
+.extension-tray.expanded .extension-list .rail-btn[aria-pressed=true] {
+  background: linear-gradient(155deg, var(--ds-rail-highlight), var(--ds-media-surface-secondary));
+  box-shadow: inset 0 1px 0 var(--ds-rail-highlight), 0 1px 2px var(--ds-rail-shade);
+}
+.extension-list { display: flex; flex-direction: column; overflow: auto; scrollbar-width: none; max-height: 0; opacity: 0; }
 .extension-tray.expanded .extension-list { max-height: min(calc(100vh - 300px), var(--tray-height)); opacity: 1; }
-.page-icon { background: currentColor; width: 16px; height: 16px; mask-size: contain; mask-repeat: no-repeat; }
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion-paused='true']) .extension-tray { transition: box-shadow var(--ds-duration-release) ease; }
+  html:not([data-motion-paused='true']) .extension-list { transition: max-height var(--ds-duration-release) ease, opacity var(--ds-duration-release) ease; }
+}
 </style>

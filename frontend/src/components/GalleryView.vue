@@ -294,16 +294,15 @@ defineExpose({ getContainerEl: () => scroller.value, focusItem, getVisibleCount:
 .text-placeholder { height: 100%; padding: 28px 12px 12px; background: var(--ds-background-elevated); position: relative; z-index: 1; overflow: hidden; }
 .text-placeholder p { margin: 0; color: var(--ds-foreground-primary); font-size: var(--ds-text-body); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; text-align: left; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); }
 .select-check { position: absolute; top: 6px; left: 6px; width: 20px; height: 20px; border-radius: var(--ds-radius-md); background: var(--ds-accent); color: var(--ds-accent-contrast); display: flex; align-items: center; justify-content: center; z-index: 2; }
-.badge.is-format { background: rgb(0 0 0 / 52%); color: white; padding: 2px 5px; font-size: var(--ds-text-micro); }
 .media-badges { position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; pointer-events: none; z-index: 2; }
-.badge { min-height: 20px; padding: 2px 8px; border-radius: var(--ds-radius-md); font-size: var(--ds-text-small); line-height: var(--ds-leading-mini); white-space: nowrap; }
-.badge.is-warn { background: var(--ds-danger); color: #fff; }
-/* 窄缩略图将状态放在下方，避开右上角的选中勾。 */
+.badge { border-radius: var(--ds-radius-md); }
+.badge.is-warn { min-height: 20px; padding: 2px 8px; font-size: var(--ds-text-small); line-height: var(--ds-leading-mini); white-space: nowrap; background: var(--ds-danger); color: #fff; }
+/* 窄缩略图收紧角标内距，避开左上角的选中勾。 */
 @container (max-width: 92px) {
-  .badge { padding-inline: 4px; }
+  .media-badges .badge { padding-inline: 4px; }
 }
 @container (max-width: 50px) {
-  .badge { padding-inline: 2px; }
+  .media-badges .badge { padding-inline: 2px; }
 }
 .card-body { padding: 8px 4px 0; }
 .card-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ds-text-body); line-height: var(--ds-leading-body); font-weight: var(--ds-weight-semibold); color: var(--ds-foreground-primary); }
