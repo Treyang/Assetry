@@ -60,10 +60,10 @@ test('Pond 紧凑排版（正文 13px / 标题 14px / 页面标题 16px）、圆
 test('前端源码无 <8px 硬编码圆角，且组件内无 550/650 非规范字重', () => {
   const files = [
     'App.vue', 'components/SettingsModal.vue', 'components/InspectorPanel.vue', 'components/GalleryView.vue',
-    'components/CollectionsFeed.vue', 'components/AIActionPanel.vue', 'components/PrimaryRail.vue',
+    'components/CollectionsFeed.vue', 'components/PrimaryRail.vue',
     'components/AssetTreeStage.vue', 'components/SidebarNav.vue', 'components/DocsWorkbench.vue',
     'components/ModalDialogs.vue', 'components/ContextMenu.vue', 'components/TopToolbar.vue',
-    'components/MiniPopoverView.vue', 'components/RediscoverStrip.vue',
+    'components/MiniPopoverView.vue',
     'components/PlatformManagerModal.vue', 'components/IconTooltipHost.vue',
   ]
   for (const rel of files) {
@@ -186,23 +186,22 @@ test('视图与设置滑块全量使用 MagneticSlider，滑杆具备指针捕�
   assert.ok(slider.includes('ArrowRight') && slider.includes('Home') && slider.includes('End'))
 })
 
-test('复制就地微变形：三处接线、1800ms 保持、零布局跳动', () => {
+test('复制就地微变形：两处接线、1800ms 保持、零布局跳动', () => {
   const morph = read('components/CopyMorphButton.vue')
   assert.ok(morph.includes('COPY_MORPH_HOLD_MS'))
   assert.ok(morph.includes('display: inline-grid'))
   assert.ok(morph.includes('grid-area: 1 / 1'))
   assert.ok(morph.includes('已复制'))
   assert.equal(COPY_MORPH_HOLD_MS, 1800)
-  for (const rel of ['components/InspectorPanel.vue', 'components/AIActionPanel.vue', 'components/MiniPopoverView.vue']) {
+  for (const rel of ['components/InspectorPanel.vue', 'components/MiniPopoverView.vue']) {
     assert.ok(read(rel).includes('CopyMorphButton'), `${rel} 应接入复制变形按钮`)
   }
   assert.ok(!read('components/InspectorPanel.vue').includes('已复制路径'))
-  assert.ok(!read('components/AIActionPanel.vue').includes('已复制 AI 产出'))
 })
 
-test('列表入场仅在首次显露触发，且覆盖四个列表容器', () => {
+test('列表入场仅在首次显露触发，且覆盖核心列表容器', () => {
   for (const rel of [
-    'components/RediscoverStrip.vue', 'components/DocsWorkbench.vue', 'components/SettingsModal.vue',
+    'components/DocsWorkbench.vue', 'components/SettingsModal.vue',
   ]) {
     assert.ok(read(rel).includes('ds-stagger'), `${rel} 缺少交错入场类`)
   }
@@ -313,7 +312,7 @@ test('深色语义前景对比度、反色工具条、菜单图标保护、滑�
 
   for (const rel of [
     'components/SettingsModal.vue', 'components/SidebarNav.vue',
-    'components/DocsWorkbench.vue', 'components/AIActionPanel.vue', 'components/InspectorPanel.vue',
+    'components/DocsWorkbench.vue', 'components/InspectorPanel.vue',
   ]) {
     const src = read(rel)
     assert.ok(!src.includes('--ds-green-contrast') && !src.includes('--ds-gold-contrast'),
@@ -356,12 +355,7 @@ test('深色语义前景对比度、反色工具条、菜单图标保护、滑�
   assert.match(gallery, /\.media-badges \{[^}]*top: 6px; right: 6px;/)
 
   const docs = read('components/DocsWorkbench.vue')
-  assert.equal((docs.match(/ref="editorRef"/g) ?? []).length, 2, '分屏与纯编辑态均须绑定 editorRef 以支持 AI 划选插入')
   assert.match(docs, /\.dirty-pill::before/, '未保存状态应配清晰圆点指示')
-
-  const aiPanel = read('components/AIActionPanel.vue')
-  assert.ok(aiPanel.includes('class="ds-spin"'), 'AI 执行态应具备柔和旋转进度指示')
-  assert.match(aiPanel, /\.ai-diff-card, \.ai-save-card \{[^}]*border-radius: var\(--ds-radius-3xl\);/, 'AI Diff/保存卡 24px=16px+8px 同心圆角')
 
   const quicknoteCss = readFileSync(new URL('../../internal/plugin/builtin/quicknote/style.css', import.meta.url), 'utf8')
   assert.match(quicknoteCss, /inset 0 1px 0 rgba\(255, 255, 255, 0\.06\)/, '快捷便签插件深色卡片应配极细顶光')

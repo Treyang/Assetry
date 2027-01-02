@@ -65,7 +65,7 @@ func (s *LibraryStore) beginIngestTicket(fromNotch bool, readonlyMessage string)
 	if gate.StuckExceeded() {
 		return nil, ingest.ErrIngestStuck
 	}
-	return &ingest.IngestTicket{Loc: *s.CurrentLocation, Gen: s.ingestGen, Ctx: rt.Ctx(), Now: s.triageNow(), FromNotch: fromNotch, Runtime: rt, Gate: gate, Hooks: s.ingestHooks}, nil
+	return &ingest.IngestTicket{Loc: *s.CurrentLocation, Gen: s.ingestGen, Ctx: rt.Ctx(), Now: s.clockNow(), FromNotch: fromNotch, Runtime: rt, Gate: gate, Hooks: s.ingestHooks}, nil
 }
 func (s *LibraryStore) writableIngestMount(mountUID string) (model.Mount, error) {
 	m, ok := s.MountByUID(mountUID)

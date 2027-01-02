@@ -194,21 +194,13 @@ export const assetryClient = {
     return { ...EMPTY_PREFERENCES, ...raw, collectionPlatforms: Array.isArray(raw.collectionPlatforms) ? raw.collectionPlatforms : [], screenshotCleanupRules: Array.isArray(raw.screenshotCleanupRules) ? raw.screenshotCleanupRules : undefined, notchLine: normalizeNotchLine(raw.notchLine), availableNotchEntries: raw.availableNotchEntries ?? [], capture: normalizeCapturePrefs(raw.capture), hotkeys: normalizeClientHotkeys(raw.hotkeys as T.HotkeysPrefsDTO | null | undefined) }
   },
   savePreferences: (req: T.PreferencesDTO) => callDesktop<T.PreferencesDTO>('SavePreferences', '保存界面偏好', { ...req, collectionPlatforms: Array.isArray(req.collectionPlatforms) ? req.collectionPlatforms : undefined, screenshotCleanupRules: Array.isArray(req.screenshotCleanupRules) ? req.screenshotCleanupRules : undefined, notchLine: normalizeNotchLine(req.notchLine), availableNotchEntries: req.availableNotchEntries ?? [], hotkeys: normalizeClientHotkeys(req.hotkeys) }),
-  getAISettings: rpc<[], T.AISettingsResp>('GetAISettings', '读取模型与规则'),
-  saveAISettings: vrpc<[T.AISettings]>('SaveAISettings', '保存模型与规则'),
+  getAISettings: rpc<[], T.AISettingsResp>('GetAISettings', '读取模型设置'),
+  saveAISettings: vrpc<[T.AISettings]>('SaveAISettings', '保存模型设置'),
   testAIProvider: (provider: T.AIProvider, model: string) => callDesktop<string>('TestAIProvider', '测试模型连通性', { provider, model }),
   fetchAIModels: rpc<[T.AIProvider], string[]>('FetchAIModels', '拉取模型列表'),
-  runAIRuleTrial: (rule: T.AIFeatureRule, itemId: string) => callDesktop<T.AIRuleTrialResult>('RunAIRuleTrial', '试跑 AI 规则', { rule, itemId }),
-  applyAIRuleTrial: vrpc<[T.AIRuleTrialResult]>('ApplyAIRuleTrial', '写入 AI 规则结果'),
   startAISummaryBackfill: rpc<[], T.BatchMutationResp>('StartAISummaryBackfill', '补生成收藏夹摘要'),
-  getRediscover: async (limit = 3): Promise<T.ItemGroupDTO[]> => isDesktopConnected() ? (await callDesktop<T.ItemGroupDTO[]>('GetRediscover', '读取每日重温', limit)) ?? [] : [],
-  dismissRediscover: vrpc<[string]>('DismissRediscover', '关闭重温卡片'),
   setThumbPriority: vrpc<[T.SetThumbPriorityReq]>('SetThumbPriority', '同步缩略图优先级'),
   getAIProviderPresets: async (): Promise<T.AIProviderPresetDTO[]> => isDesktopConnected() ? (await callDesktop<T.AIProviderPresetDTO[]>('GetAIProviderPresets', '读取模型提供方预设')) ?? [] : [],
-  runAIAction: rpc<[T.RunAIActionReq], T.RunAIActionResp>('RunAIAction', '执行 AI 动作'),
-  cancelAIAction: async (requestId: string): Promise<void> => { if (!isDesktopConnected()) return; try { await callVoid('CancelAIAction', '取消 AI 动作', requestId) } catch (err) { if (!isOptionalIPCUnavailable(err)) throw err } },
-  applyAIActionNote: rpc<[T.ApplyAIActionNoteReq], T.ItemDetailDTO>('ApplyAIActionNote', '追加 AI 产出到备注'),
-  saveAIActionMarkdown: rpc<[T.SaveAIActionMarkdownReq], T.ItemDetailDTO>('SaveAIActionMarkdown', '另存派生 Markdown'),
   async getSimilarItems(req: T.GetSimilarItemsReq): Promise<T.ItemGroupDTO[]> { if (!isDesktopConnected()) return []; try { return (await callDesktop<T.ItemGroupDTO[]>('GetSimilarItems', '查找相似素材', req)) ?? [] } catch (err) { if (isOptionalIPCUnavailable(err)) return []; throw err } },
   async getEmbeddingStatus(): Promise<T.EmbeddingStatusDTO | null> {
     if (!isDesktopConnected()) return null

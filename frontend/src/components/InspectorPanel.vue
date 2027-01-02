@@ -18,7 +18,6 @@ import { useItemDragOut } from '../composables/useItemDragOut'
 import IconSvg from './IconSvg.vue'
 import AssetVersionStrip from './AssetVersionStrip.vue'
 import PluginSlotHost from './PluginSlotHost.vue'
-import AIActionPanel from './AIActionPanel.vue'
 import CopyMorphButton from './CopyMorphButton.vue'
 import SimilarItemsSection from './SimilarItemsSection.vue'
 const props = defineProps<{
@@ -35,7 +34,7 @@ const emit = defineEmits<{
   'add-tag': [payload: { itemId: string; tag: string }]; 'remove-tag': [payload: { itemId: string; tag: string }]
   'open-item': [payload: { itemId: string; action: OpenAction }]; 'copy-ref': [payload: { itemId: string; kind: CopyRefKind }]
   'delete-item': [itemId: string]; 'jump-to-item': [uid: string]; 'item-updated': [item: ItemDetailDTO]
-  toast: [message: string]; 'save-to-asset': [payload: { itemId: string; targetMountUid: string }]; 'derived-created': [item: ItemDetailDTO]
+  toast: [message: string]; 'save-to-asset': [payload: { itemId: string; targetMountUid: string }]
   'plugin-section-open': [open: boolean]
 }>()
 const titleDraft = ref(''), noteDraft = ref(''), newTag = ref(''), addingTag = ref(false), titleEditing = ref(false), busy = ref(false)
@@ -332,7 +331,6 @@ const copyHexColor = async (hex: string) => { const v = hex.toUpperCase(); emit(
       <section v-if="item.space !== 'collection' && item.assetTier === 'asset'" class="inspector-section-wrap"><AssetVersionStrip :key="item.id + '/' + workRevision" :item="item" :is-read-only="isReadOnly" @toast="emit('toast', $event)" @changed="emit('item-updated', item)" /></section>
       <section v-if="item.sourceLinks.length || item.derivedLinks?.length" class="inspector-section lineage-section"><h3 class="section-title">关联条目</h3><button v-for="s in [...item.sourceLinks, ...(item.derivedLinks ?? [])]" :key="`${s.kind}-${s.uid}`" type="button" class="source-link" :class="{ 'is-missing': s.missing }" :disabled="s.missing" :title="s.missing ? '目标已删除或不可用' : undefined" @click="emit('jump-to-item', s.uid)"><IconSvg name="link" :size="16" /><span class="rel-badge">{{ relationKindLabel(s.kind) }}</span><span>{{ s.title || s.uid }}</span></button></section>
       <section v-if="item.aiSummary" class="inspector-section collapsible-section"><button type="button" class="collapse-btn" :aria-expanded="showSummary" @click="showSummary = !showSummary"><IconSvg :name="showSummary ? 'chevron-down' : 'chevron-right'" :size="16" /><span>AI 概要</span></button><p v-if="showSummary" class="excerpt scroller">{{ item.aiSummary }}</p></section>
-      <section class="inspector-section ai-action-section"><AIActionPanel :item="item" :mounts="mounts" :library-read-only="libraryReadOnly" :read-only="isReadOnly" compact @toast="emit('toast', $event)" @item-updated="emit('item-updated', $event)" @derived-created="emit('derived-created', $event)" /></section>
       <section v-if="item.kind === 'image'" class="inspector-section collapsible-section"><div class="field-label-row"><button type="button" class="collapse-btn" :aria-expanded="showOcr" :disabled="!item.ocrText" @click="showOcr = !showOcr"><IconSvg :name="showOcr ? 'chevron-down' : 'chevron-right'" :size="16" /><span>识别文字</span><small v-if="item.ocrText">{{ item.ocrText.length }} 字</small></button><button v-if="!isReadOnly" type="button" class="text-button intent-action" :disabled="busy" @click="retryOcr">重新识别</button></div><p v-if="showOcr && item.ocrText" class="excerpt scroller">{{ item.ocrText }}</p><p v-else-if="!item.ocrText" class="muted-hint">{{ item.ocrStatus === 'failed' ? '识别失败' : item.ocrStatus === 'pending' || item.ocrStatus === 'processing' ? '识别中' : '暂无文字' }}</p></section>
       <section class="inspector-section metadata-section"><h3 class="section-title">文件信息</h3><dl class="meta-grid"><template v-if="item.sourceUrl"><dt>出处</dt><dd :title="item.sourceUrl">{{ extractDomain(item.sourceUrl) }}</dd></template><dt>更新</dt><dd>{{ formatDateTime(item.updatedAt || item.createdAt) }}</dd></dl></section>
       <section v-if="!screenshot" class="inspector-section similar-section-wrap"><SimilarItemsSection :item-id="item.id" @select="emit('jump-to-item', $event)" /></section>

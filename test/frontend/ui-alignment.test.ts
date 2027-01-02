@@ -233,7 +233,7 @@ test('文案收口：自创词与长注释腔不再出现在界面文案中', ()
   const banned = ['未打标', '双向血缘', '截屏接管（零 TCC）', 'Pond Inter + 系统中文', '已按比较规则还原', '收为资产 · KEEP', '延后 3 天 · SNOOZE', '概念占位 · 交互资产树']
   const files = [
     'App.vue', 'components/SidebarNav.vue', 'components/PrimaryRail.vue', 'components/InspectorPanel.vue', 'components/SettingsModal.vue',
-    'components/AssetTreeStage.vue', 'components/AIActionPanel.vue', 'components/DocsWorkbench.vue',
+    'components/AssetTreeStage.vue', 'components/DocsWorkbench.vue',
   ]
   for (const rel of files) {
     const src = read(rel)

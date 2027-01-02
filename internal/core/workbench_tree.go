@@ -625,7 +625,7 @@ func (s *LibraryStore) OpenOrCreateJournalToday(mountUID string, now time.Time) 
 	m, ok := s.MountByUID(mountUID)
 	guardf(!ok || m.State == model.MountStateRemoved, "找不到挂载文件夹: %s", mountUID)
 	if now.IsZero() {
-		now = s.triageNow()
+		now = s.clockNow()
 	}
 	y, mo, d := now.Date()
 	dirRel, title := fmt.Sprintf("%04d/%02d", y, int(mo)), fmt.Sprintf("%04d-%02d-%02d", y, int(mo), d)

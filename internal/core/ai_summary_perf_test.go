@@ -135,61 +135,6 @@ func TestAISummaryQueuePerf10k(t *testing.T) {
 	}
 }
 
-func TestPrepareAIActionInputBatchBodies(t *testing.T) {
-	hubDir := filepath.Join(t.TempDir(), "hub-ai-batch")
-	store := NewLibraryStore()
-	t.Cleanup(func() { store.Close() })
-	if err := store.OpenHub(hubDir); err != nil {
-		t.Fatalf("OpenHub 失败: %v", err)
-	}
-	inbox, ok := store.InboxMount()
-	if !ok {
-		t.Fatal("缺少收件箱挂载")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	nowMs := time.Now().UnixMilli()
-	var ids []int64
-	for i := 0; i < 3; i++ {
-		uid := identity.NewULID(time.UnixMilli(nowMs + int64(i)))
-		metaJSON, _ := json.Marshal(map[string]any{"url": "https://x.com/demo/status/888888", "tweet_id": "888888"})
-		res, err := store.db.Execute(ctx,
-			"INSERT INTO items (kind, storage, rel_path, name, ext, size, created_at, updated_at, missing, ocr_status, thumb_status, uid, mount_id, space, asset_tier, tier_locked, external_source, external_id, body, external_meta) VALUES ('doc', 'in_place', ?, ?, '.md', 128, ?, ?, 0, 'not_applicable', 'not_applicable', ?, ?, 'collections', 'asset', 0, ?, ?, ?, ?)",
-			fmt.Sprintf("m%d.md", i), fmt.Sprintf("成员_%d", i), nowMs+int64(i), nowMs+int64(i), uid, inbox.ID, model.ExternalSourceXBookmark, fmt.Sprintf("888888#%d", i), fmt.Sprintf("批量正文内容_%d", i), string(metaJSON),
-		)
-		if err != nil {
-			t.Fatalf("插入成员 %d 失败: %v", i, err)
-		}
-		ids = append(ids, res.LastInsertID)
-	}
-	if err := store.reloadItemsFromDB(); err != nil {
-		t.Fatalf("重载失败: %v", err)
-	}
-	input, err := store.PrepareAIActionInput(dbItemID(ids[0]), "")
-	if err != nil {
-		t.Fatalf("PrepareAIActionInput 失败: %v", err)
-	}
-	for i := 0; i < 3; i++ {
-		want := fmt.Sprintf("批量正文内容_%d", i)
-		if !containsString(input.Text, want) {
-			t.Fatalf("PrepareAIActionInput 缺少成员 %d 正文 %q，实际: %q", i, want, input.Text)
-		}
-	}
-}
-
-func containsString(s, sub string) bool {
-	return len(sub) == 0 || (len(s) >= len(sub) && indexOfString(s, sub) >= 0)
-}
-
-func indexOfString(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
-}
-
 func BenchmarkAISummary10k(b *testing.B) {
 	store := setupAISummary10kStore(b, 500)
 	b.ReportAllocs()

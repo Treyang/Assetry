@@ -6,41 +6,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"time"
-
-	"github.com/egoist/mygo/plugins/sqlite"
 
 	"assetry/internal/core"
 	"assetry/internal/core/model"
 )
 
-// ageItemsAsRediscoverCandidates 在隔离临时库中把指定条目改为 60 天前创建且层级为 asset，
-// 使其满足重发现候选条件（关闭库 → 改临时库文件 → 重新打开以重载内存视图）。
-func ageItemsAsRediscoverCandidates(t *testing.T, f *fixture, uids ...string) {
-	t.Helper()
-	f.store.Close()
-	ctx := context.Background()
-	db, err := sqlite.Open(ctx, filepath.Join(f.hubDir, ".assetry", "hub.sqlite"), sqlite.OpenOptions{})
-	if err != nil {
-		t.Fatalf("打开临时测试库失败: %v", err)
-	}
-	old := time.Now().AddDate(0, 0, -60).UnixMilli()
-	for _, uid := range uids {
-		if _, err := db.Execute(ctx, "UPDATE items SET created_at = ?, asset_tier = 'asset' WHERE uid = ?", old, uid); err != nil {
-			_ = db.Close()
-			t.Fatalf("回拨创建时间失败: %v", err)
-		}
-	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("关闭临时测试库失败: %v", err)
-	}
-	if err := f.store.OpenHub(f.hubDir); err != nil {
-		t.Fatalf("重新打开临时测试库失败: %v", err)
-	}
-}
-
 // TestCollectionsIsolatedFromSidebarCountsAndRecommendations 守卫收藏夹与资产库隔离的其余入口：
-// 侧栏「无标签」计数、挂载计数、重发现与相似推荐均不得混入收藏帖及其绑定媒体。
+// 侧栏「无标签」计数、挂载计数与相似推荐均不得混入收藏帖及其绑定媒体。
 func TestCollectionsIsolatedFromSidebarCountsAndRecommendations(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -104,19 +76,6 @@ func TestCollectionsIsolatedFromSidebarCountsAndRecommendations(t *testing.T) {
 	}
 	if !groupContainsID(fromCollection, post.ID) {
 		t.Fatalf("收藏夹内部相似推荐应仍可命中同属收藏夹的相近条目: %+v", groupCoverIDs(fromCollection))
-	}
-
-	// 重发现：把收藏条目与一条资产都改成满足重发现条件，资产应出现、收藏夹内容不得出现
-	ageItemsAsRediscoverCandidates(t, f, note.UID, post.UID, asset.UID)
-	rediscovered, err := f.svc.GetRediscover(ctx, 50)
-	if err != nil {
-		t.Fatalf("读取重发现失败: %v", err)
-	}
-	if !groupContainsID(rediscovered, asset.ID) {
-		t.Fatalf("测试前提：满足条件的资产应出现在重发现列表: %+v", groupCoverIDs(rediscovered))
-	}
-	if groupContainsID(rediscovered, post.ID) || groupContainsID(rediscovered, note.ID) || len(collectionMediaLeaks(t, rediscovered)) > 0 {
-		t.Fatalf("重发现列表不应包含收藏夹内容: %+v", groupCoverIDs(rediscovered))
 	}
 }
 
@@ -215,10 +174,5 @@ func TestScreenshotsExclusiveToMount(t *testing.T) {
 	hybrid, err = f.svc.searchHybrid(ctx, SearchRequest{Scope: "mount", MountUID: shots.UID, ScopePinned: true, Query: "语义召回", Tags: []string{"截屏独有"}}, []float32{0.8, 0.6, 0}, core.SwiftTextEmbeddingModelKey)
 	if err != nil || hybrid.Total != 1 || !groupContainsID(hybrid.Groups, shot.ID) {
 		t.Errorf("截屏目录内未召回截屏 %v %v", groupCoverIDs(hybrid.Groups), err)
-	}
-	ageItemsAsRediscoverCandidates(t, f, normal.UID, shot.UID)
-	groups, err := f.svc.GetRediscover(ctx, 50)
-	if err != nil || groupContainsID(groups, shot.ID) || !groupContainsID(groups, normal.ID) {
-		t.Errorf("重温未隔离 %v %v", groupCoverIDs(groups), err)
 	}
 }

@@ -14,7 +14,6 @@ export type SearchMode = 'keyword' | 'hybrid'
 export type MarkdownAlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
 export type MarkdownTaskState = 'checked' | 'unchecked'
 export type MarkdownAlign = 'left' | 'center' | 'right' | 'none'
-export type AIAction = 'summarize' | 'translate' | 'key_points'
 export type EmbeddingSpace = 'auto' | 'text' | 'image'
 export type TileSize = 'S' | 'M' | 'L'
 export type TileSkin = 'minimal' | 'capsule' | 'clip-tag' | 'charcoal'
@@ -173,10 +172,6 @@ export interface MoveToMountReq { itemIds: string[]; targetMountUid: string }
 export interface BatchMutationResp { affected: number; updated: number; message?: string }
 export interface SetThumbPriorityReq { itemIds: string[] }
 export interface AIProviderPresetDTO { id: string; name: string; kind: string; baseUrl: string; description: string; requiresApiKey: boolean }
-export interface RunAIActionReq { itemId: string; action: AIAction; targetLang?: string; selection?: string; requestId?: string }
-export interface RunAIActionResp { output: string; model: string; action: AIAction; currentNote: string }
-export interface ApplyAIActionNoteReq { itemId: string; content: string; expectedNote: string }
-export interface SaveAIActionMarkdownReq { itemId: string; title?: string; content: string; targetMountUid?: string }
 export interface GetSimilarItemsReq { itemId: string; space?: EmbeddingSpace; limit?: number }
 export interface EmbeddingStatusDTO { textModel: string; imageModel: string; indexed: number; total: number; running: boolean; lastError?: string }
 export interface DeleteItemsReq { itemIds: string[]; confirmed?: boolean }
@@ -227,15 +222,11 @@ export interface DesktopIntegrationStatusDTO { packaged: boolean; openAtLogin: b
 export interface SetOpenAtLoginReq { enabled: boolean }
 export interface AIEnabledModel { id: string; alias?: string; context_window?: number; max_output_tokens?: number; reasoning_effort?: string; temperature?: number; supports_vision?: boolean }
 export interface AIModelCache { fetched_at: number; ids: string[]; base_url: string }
-export interface AIProvider { id: string; name: string; kind: string; base_url: string; api_key: string; timeout_sec: number; models: AIModelCache; enabled_models?: AIEnabledModel[] }
+export interface AIProvider { id: string; name: string; kind: string; base_url: string; api_key: string; timeout_sec: number; default_model?: string; models: AIModelCache; enabled_models?: AIEnabledModel[] }
 export interface AIFeatureBinding { enabled: boolean; provider_id: string; model: string }
-export interface AIRuleScope { library_root: string; area: 'all' | 'materials' | 'collections' | ''; platforms: string[]; kinds: string[]; tags: string[] }
-export interface AIRuleOutput { target: 'meta' | 'note_append'; format: 'plain' | 'bullets' | 'markdown'; max_chars: number }
-export interface AIFeatureRule { id: string; name: string; kind: 'distill' | 'custom'; enabled: boolean; provider_id: string; model: string; scope: AIRuleScope; prompt: string; output: AIRuleOutput; updated_at: number }
-export interface AISettings { version: number; providers: AIProvider[]; features: Record<string, AIFeatureBinding>; rules: AIFeatureRule[] }
+export interface AISettings { version: number; providers: AIProvider[]; features: Record<string, AIFeatureBinding> }
 export interface AISummaryProgress { running: boolean; done: number; total: number; failed: number; lastError: string }
 export interface AISettingsResp { settings: AISettings; loadWarning?: string; progress: AISummaryProgress }
-export interface AIRuleTrialResult { rule_id: string; rule_name: string; item_id: string; group_key: string; model: string; output: string; target: string; format: string; in_scope: boolean; member_ids: string[]; meta_raw: string[]; generation: number; note_raw: string; note_raws: string[] }
 export interface PluginAssetsWriteDTO { targets: string[]; kinds: string[] }
 export interface PluginSidebarPageDTO { id: string; title: string; page: string; icon?: string }
 export interface PluginMountMatchDTO { templates?: string[]; kinds?: string[] }

@@ -16,13 +16,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 var (
-	errAIConfigPathUnset    = errors.New("尚未设置 AI 配置文件路径：请先在设置页保存 AI 标题摘要配置")
-	errAIGroupTitleLocked   = errors.New("组卡标题已被用户手工加锁，AI 标题未写入")
-	ErrAIActionNoteConflict = errors.New("备注已在别处修改（CAS 冲突）")
+	errAIConfigPathUnset  = errors.New("尚未设置 AI 配置文件路径：请先在设置页保存 AI 标题摘要配置")
+	errAIGroupTitleLocked = errors.New("组卡标题已被用户手工加锁，AI 标题未写入")
 )
 
 const (
@@ -35,9 +33,11 @@ const (
 
 type (
 	AISummaryProgress struct {
-		Running             bool
-		Done, Total, Failed int
-		LastError           string
+		Running   bool   `json:"running"`
+		Done      int    `json:"done"`
+		Total     int    `json:"total"`
+		Failed    int    `json:"failed"`
+		LastError string `json:"lastError"`
 	}
 	AISummaryJob struct {
 		GroupKey, ItemID, Model, ProviderID string
@@ -46,7 +46,6 @@ type (
 		SummaryOnly                         bool
 		Input                               ai.AISummaryInput
 	}
-	AIActionInput struct{ ItemID, Title, Text, CurrentNote string }
 )
 
 func (s *LibraryStore) requireDBReadable(action string) (err error) {
@@ -204,7 +203,7 @@ func (s *LibraryStore) tryClaimAISummaryGroup(group model.ItemGroup, cfg ai.AICo
 	job.ProviderID, job.Generation, job.SummaryOnly = providerID, s.aiSummaryGeneration(), locked || lockedInMem
 	if len(ids) > 0 {
 		ocrCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if ocrText, e := s.readAIRuleOCRText(ocrCtx, ids); e == nil && trim(ocrText) != "" {
+		if ocrText, e := s.readGroupOCRText(ocrCtx, ids); e == nil && trim(ocrText) != "" {
 			job.Input.OCRText = ocrText
 		}
 		cancel()
@@ -770,35 +769,7 @@ func (s *LibraryStore) AISettingsLoadError() error {
 	_, err := s.loadAISettingsCached()
 	return err
 }
-func (s *LibraryStore) PrepareAIRuleTrial(in ai.AIRuleTrialInput) (job ai.AIRuleTrialJob, err error) {
-	defer catchErr(&err)
-	check(s.requireDBReadable("准备规则试跑"))
-	ai.NormalizeAIRule(&in.Rule)
-	check(ai.ValidateAIRule(in.Rule))
-	group, ok := s.GroupForItem(trim(in.ItemID))
-	guardf(!ok, "找不到条目 %s 所在的组卡，无法试跑", in.ItemID)
-	if trim(s.aiConfigPath) == "" {
-		return job, errAIConfigPathUnset
-	}
-	cfg, providerID, e := must(ai.LoadAISettings(s.aiConfigPath)).ResolveRuleConfig(in.Rule)
-	check(e)
-	_ = must(ai.BuildChatCompletionsURL(cfg.BaseURL))
-	summary, ids := buildAISummaryJob(group, cfg), groupMemberDBIDs(group)
-	guard(len(ids) == 0, "组卡缺少已落库成员，无法试跑")
-	ctx, cancel := dbCtx()
-	defer cancel()
-	_, rawByID, e := s.readAIGroupMetas(ctx, ids)
-	check(e)
-	noteByID, ocrText := mustWrap(s.readItemTextColumn(ctx, "note", ids))("读取组卡备注快照失败"), must(s.readAIRuleOCRText(ctx, ids))
-	raws, noteRaws := make([]string, len(summary.MemberIDs)), make([]string, len(summary.MemberIDs))
-	for i, id := range summary.MemberIDs {
-		dbID := parseDBID(id)
-		raws[i], noteRaws[i] = rawByID[dbID], noteByID[dbID]
-	}
-	root, _ := s.MountRootForItem(group.Cover)
-	return ai.AIRuleTrialJob{Rule: in.Rule, ItemID: summary.ItemID, GroupKey: group.Key, MemberIDs: summary.MemberIDs, MetaRaw: raws, ProviderID: providerID, Model: cfg.Model, InScope: ai.MatchAIRule(in.Rule, group, root), Generation: s.aiSummaryGeneration(), Input: summary.Input, OCRText: ocrText, NoteRaw: noteByID[itemDBID(group.Cover)], NoteRaws: noteRaws}, nil
-}
-func (s *LibraryStore) readAIRuleOCRText(ctx context.Context, ids []int64) (string, error) {
+func (s *LibraryStore) readGroupOCRText(ctx context.Context, ids []int64) (string, error) {
 	ph, args := inPlaceholdersArgs(ids)
 	rows, err := s.db.Query(ctx, `SELECT text FROM ocr_text WHERE item_id IN (`+ph+`) ORDER BY item_id`, args...)
 	if err != nil {
@@ -812,394 +783,11 @@ func (s *LibraryStore) readAIRuleOCRText(ctx context.Context, ids []int64) (stri
 	}
 	return strings.Join(parts, "\n\n"), nil
 }
-func (s *LibraryStore) RunAIRuleTrial(ctx context.Context, job ai.AIRuleTrialJob) (res ai.AIRuleTrialResult, err error) {
-	defer catchErr(&err)
-	res = ai.AIRuleTrialResult{RuleID: job.Rule.ID, RuleName: job.Rule.Name, ItemID: job.ItemID, GroupKey: job.GroupKey, Model: job.Model, Target: job.Rule.Output.Target, Format: job.Rule.Output.Format, InScope: job.InScope, MemberIDs: slices.Clone(job.MemberIDs), MetaRaw: slices.Clone(job.MetaRaw), Generation: job.Generation, NoteRaw: job.NoteRaw, NoteRaws: slices.Clone(job.NoteRaws)}
-	check(ai.ValidateAIRule(job.Rule))
-	guard(trim(job.ProviderID) == "", "规则试跑缺少模型提供方")
-	cfg := must(s.resolveProviderConfig(job.ProviderID, job.Model))
-	_ = must(ai.BuildChatCompletionsURL(cfg.BaseURL))
-	completer, ok := s.aiClientOrDefault().(ai.AIChatCompleter)
-	guard(!ok, "当前 AI 客户端不支持规则试跑")
-	in := job.Input
-	in.OCRText = firstNonEmpty(trim(job.OCRText), in.OCRText)
-	fmtHint := firstNonEmpty(map[string]string{ai.AIRuleOutputFormatBullets: "用简洁的要点列表输出", ai.AIRuleOutputFormatMarkdown: "用清晰的 Markdown 输出"}[job.Rule.Output.Format], "用纯文本段落输出")
-	sysPrompt := fmt.Sprintf("你是资产库内容整理助手。请严格按以下要求处理用户收藏的内容：%s。输出样式：%s。总字数不超过 %d 字，直接输出正文，不要寒暄或解释。", trim(job.Rule.Prompt), fmtHint, job.Rule.Output.MaxChars)
-	out := trim(must(completer.CompleteChat(ctx, cfg, sysPrompt, ai.BuildAISummaryUserPrompt(in, ai.PromptRuneBudget(cfg.ContextWindow)), max(256, min(job.Rule.Output.MaxChars*2, ai.AIModelDefaultMaxOutput)))))
-	if runes := []rune(out); len(runes) > job.Rule.Output.MaxChars {
-		out = string(runes[:job.Rule.Output.MaxChars])
-	}
-	guard(out == "", "AI 返回了空内容，未生成可写入的试跑结果")
-	res.Output = out
-	return res, nil
-}
-func (s *LibraryStore) ApplyAIRuleTrial(result ai.AIRuleTrialResult) (err error) {
-	defer catchErr(&err)
-	check(s.requireDBWritable("写入规则试跑结果"))
-	guard(result.Generation == 0 || result.Generation != s.aiSummaryGeneration(), "配置或资产库已变化，本次试跑结果已过期，请重新试跑")
-	guard(trim(result.Output) == "" || trim(result.RuleID) == "", "试跑结果为空或缺少规则 ID，未写入")
-	group, ok := s.GroupForItem(result.ItemID)
-	guard(!ok || group.Key != result.GroupKey, "条目所在组卡已不存在或发生变化，请重新试跑")
-	switch result.Target {
-	case ai.AIRuleOutputTargetMeta:
-		return s.applyAIRuleMeta(group, result)
-	case ai.AIRuleOutputTargetNoteAppend:
-		return s.applyAIRuleNote(group, result)
-	default:
-		return errors.New("产出位置不合法，规则试跑结果未写入")
-	}
-}
-func groupMemberMap(group model.ItemGroup) map[string]model.AssetItem {
-	m := make(map[string]model.AssetItem, len(group.Members))
-	for _, it := range group.Members {
-		m[it.ID] = it
-	}
-	return m
-}
-func (s *LibraryStore) applyAIRuleMeta(group model.ItemGroup, result ai.AIRuleTrialResult) (err error) {
-	defer catchErr(&err)
-	guard(len(result.MemberIDs) != len(result.MetaRaw) || len(result.MemberIDs) != len(group.Members), "试跑快照与当前组卡成员不一致，请重新试跑")
-	memberByID, ids, expectedRaw := groupMemberMap(group), make([]int64, 0, len(group.Members)), make(map[int64]string, len(group.Members))
-	for i, itemID := range result.MemberIDs {
-		_, ok := memberByID[itemID]
-		guard(!ok, "试跑快照与当前组卡成员不一致，请重新试跑")
-		dbID := parseDBID(itemID)
-		ids, expectedRaw[dbID] = append(ids, dbID), result.MetaRaw[i]
-	}
-	now := s.nowFn().Format(time.RFC3339)
-	return s.mutateGroupAIMeta(ids, memberByID, "写入 AI 规则产出", func(id int64, raw string, meta map[string]any) (string, bool, error) {
-		if raw != expectedRaw[id] {
-			return "", false, fmt.Errorf("条目 %s 的外部元信息已变化，请重新试跑", dbItemID(id))
-		}
-		outputs, _ := meta["ai_outputs"].(map[string]any)
-		outputs = nonNilMap(outputs)
-		outputs[result.RuleID] = map[string]any{"rule_name": result.RuleName, "text": result.Output, "model": result.Model, "format": result.Format, "updated_at": now}
-		meta["ai_outputs"] = outputs
-		data, err := json.Marshal(meta)
-		if err != nil {
-			return "", false, fmt.Errorf("生成 AI 规则元信息失败: %w", err)
-		}
-		if len(data) > model.ExternalMetaMaxBytes {
-			return "", false, fmt.Errorf("%w：条目 %s", ai.ErrAIRuleOutputTooLarge, dbItemID(id))
-		}
-		return string(data), true, nil
-	})
-}
-func (s *LibraryStore) DeleteRuleOutputForGroup(itemID, ruleID string) (err error) {
-	defer catchErr(&err)
-	check(s.requireDBWritable("删除规则产出"))
-	ruleID = trim(ruleID)
-	guard(ruleID == "", "缺少规则 ID")
-	group, ok := s.GroupForItem(trim(itemID))
-	guard(!ok, "条目不存在")
-	ids := groupMemberDBIDs(group)
-	if len(ids) == 0 {
-		return nil
-	}
-	return s.mutateGroupAIMeta(ids, groupMemberMap(group), "删除规则产出", func(_ int64, _ string, meta map[string]any) (string, bool, error) {
-		outputs, _ := meta["ai_outputs"].(map[string]any)
-		if _, exists := outputs[ruleID]; !exists {
-			return "", false, nil
-		}
-		delete(outputs, ruleID)
-		if len(outputs) == 0 {
-			delete(meta, "ai_outputs")
-		} else {
-			meta["ai_outputs"] = outputs
-		}
-		encoded, err := model.EncodeExternalMeta(meta)
-		return encoded, err == nil, err
-	})
-}
-func (s *LibraryStore) mutateGroupAIMeta(ids []int64, memberByID map[string]model.AssetItem, opLabel string, mutate func(int64, string, map[string]any) (string, bool, error)) (err error) {
-	defer catchErr(&err)
-	ctx, cancel := dbCtx()
-	defer cancel()
-	metas, raws, e := s.readAIGroupMetas(ctx, ids)
-	check(e)
-	bodies, _ := s.readItemTextColumn(ctx, "body", ids)
-	stmts, guards, encodedByID := make([]sqlite.Statement, 0, len(ids)*4), make(map[int]int64, len(ids)), make(map[string]string, len(ids))
-	for _, id := range ids {
-		encoded, changed, e := mutate(id, raws[id], nonNilMap(metas[id]))
-		check(e)
-		if !changed {
-			continue
-		}
-		key := dbItemID(id)
-		encodedByID[key] = encoded
-		updated := memberByID[key]
-		model.AttachExternalMetaFacts(&updated, encoded)
-		stmts = appendFTSReplace(appendMetaCAS(stmts, guards, id, casMetaStatement(id, encoded, raws[id]), raws[id]), id, schema.BuildItemFTSBody(updated, bodies[id]))
-	}
-	if len(stmts) == 0 {
-		return nil
-	}
-	check(s.execMetaCASTx(ctx, opLabel, stmts, guards, true))
-	for i := range s.baseItems {
-		if enc, ok := encodedByID[s.baseItems[i].ID]; ok {
-			model.AttachExternalMetaFacts(&s.baseItems[i], enc)
-		}
-	}
-	s.invalidateSearchCache()
-	return nil
-}
-func itemHasRecoverableXPostText(m model.AssetItem, rowNote, rowBody string) bool {
-	if trim(m.ExternalPostText) != "" {
-		return true
-	}
-	src := firstNonEmpty(trim(m.Note), trim(rowNote), trim(rowBody))
-	if src == "" || strings.HasPrefix(src, "--- AI · ") {
-		return false
-	}
-	m.Note = src
-	txt := trim(model.ParseExternalPost(m).Text)
-	return txt != "" && !strings.HasPrefix(txt, "--- AI · ")
-}
-func appendNoteCASUpdateStmts(stmts []sqlite.Statement, guardKey string, dbID int64, updated *model.AssetItem, newNote, encodedMeta string, metaChanged bool, rowNote, rowBody, rowMeta string, nowMs int64) []sqlite.Statement {
-	ftsBody, isPlainNote := rowBody, updated.Kind == model.AssetKindNote && !model.IsXPostItem(*updated)
-	if isPlainNote {
-		updated.BodyRuneCount, updated.BodyBytes, ftsBody = utf8.RuneCountInString(newNote), len(newNote), newNote
-	}
-	stmts = append(stmts, stmt(`INSERT INTO meta(key, value) SELECT ?, NULL WHERE NOT EXISTS (SELECT 1 FROM items WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?)`, guardKey, dbID, rowNote, rowMeta))
-	switch {
-	case metaChanged:
-		stmts = append(stmts, stmt(`UPDATE items SET note = ?, external_meta = ?, updated_at = ? WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?`, newNote, encodedMeta, nowMs, dbID, rowNote, rowMeta))
-	case isPlainNote:
-		stmts = append(stmts, stmt(`UPDATE items SET note = ?, body = ?, updated_at = ? WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?`, newNote, newNote, nowMs, dbID, rowNote, rowMeta))
-	default:
-		stmts = append(stmts, stmt(`UPDATE items SET note = ?, updated_at = ? WHERE id = ? AND COALESCE(note, '') = ? AND COALESCE(external_meta, '') = ?`, newNote, nowMs, dbID, rowNote, rowMeta))
-	}
-	return appendFTSReplace(stmts, dbID, schema.BuildItemFTSBody(*updated, ftsBody))
-}
-func (s *LibraryStore) applyAIRuleNote(group model.ItemGroup, result ai.AIRuleTrialResult) (err error) {
-	defer catchErr(&err)
-	guard(len(result.MemberIDs) != len(result.MetaRaw) || len(result.MemberIDs) != len(group.Members), "试跑快照与当前组卡成员不一致，请重新试跑")
-	memberByID, ids, expectedNotes := groupMemberMap(group), make([]int64, 0, len(result.MemberIDs)), make([]string, len(result.MemberIDs))
-	for i, itemID := range result.MemberIDs {
-		_, ok := memberByID[itemID]
-		guard(!ok, "试跑快照与当前组卡成员不一致，请重新试跑")
-		ids, expectedNotes[i] = append(ids, parseDBID(itemID)), pick(i < len(result.NoteRaws), func() string {
-			if i < len(result.NoteRaws) {
-				return result.NoteRaws[i]
-			}
-			return ""
-		}(), result.NoteRaw)
-	}
-	ctx, cancel := dbCtx()
-	defer cancel()
-	ph, args := inPlaceholdersArgs(ids)
-	rows, e := s.db.Query(ctx, `SELECT id, COALESCE(note, ''), COALESCE(body, ''), COALESCE(external_meta, '') FROM items WHERE id IN (`+ph+`)`, args...)
-	guard(e != nil || len(rows.Values) != len(ids), "读取组卡备注失败，规则试跑结果未写入")
-	type dbNoteRow struct{ note, body, meta string }
-	dbRows := make(map[int64]dbNoteRow, len(rows.Values))
-	for _, r := range rows.Values {
-		if id := rowInt(r, 0); len(r) >= 4 && id > 0 {
-			dbRows[id] = dbNoteRow{rowStr(r, 1), rowStr(r, 2), rowStr(r, 3)}
-		}
-	}
-	baseNote := strings.TrimRight(dbRows[itemDBID(group.Cover)].note, " \t\r\n")
-	if model.IsXPostGroup(group) {
-		guard(!slices.ContainsFunc(group.Members, func(m model.AssetItem) bool {
-			r := dbRows[itemDBID(m)]
-			return itemHasRecoverableXPostText(m, r.note, r.body)
-		}), "该 X 帖子没有可保全的原帖正文，不支持「追加到备注」（避免误作原帖正文），请改用「写入条目元信息」")
-		baseNote = trim(model.ExtractGroupUserNote(group))
-	}
-	newNote, legacyGroupPost, nowMs := appendAIActionNote(baseNote, "--- AI · "+trim(result.RuleName)+" ---\n"+trim(result.Output)), model.ParseGroupPost(group), s.nowFn().UnixMilli()
-	stmts, updatedByID := make([]sqlite.Statement, 0, len(ids)*5), make(map[string]model.AssetItem, len(ids))
-	for i, itemID := range result.MemberIDs {
-		id := ids[i]
-		row, exists := dbRows[id]
-		guardf(!exists, "条目 %s 已不存在，规则试跑结果未写入", itemID)
-		guard(row.note != expectedNotes[i], "备注在试跑期间已修改，请重新试跑后再写入")
-		guardf(row.meta != result.MetaRaw[i], "条目 %s 的外部元信息已变化，请重新试跑", itemID)
-		updated := memberByID[itemID]
-		encodedMeta, metaChanged, e := preserveLegacyXPostMeta(&updated, row.note, row.body, row.meta, legacyGroupPost)
-		check(e)
-		updated.Note, updated.UpdatedAt = newNote, time.UnixMilli(nowMs)
-		stmts = appendNoteCASUpdateStmts(append(stmts, aiMetaCASGuardStatement(id, row.meta)), "assetry-ai-note-cas-guard", id, &updated, newNote, encodedMeta, metaChanged, row.note, row.body, row.meta, nowMs)
-		updatedByID[updated.ID] = updated
-	}
-	_ = mustWrap(s.db.Transaction(ctx, stmts))("备注已变化或数据库写入失败，规则试跑结果未写入")
-	for i := range s.baseItems {
-		if u, ok := updatedByID[s.baseItems[i].ID]; ok {
-			b := &s.baseItems[i]
-			b.Note, b.UpdatedAt, b.ExternalPostText, b.ExternalAuthorName, b.ExternalAuthorHandle, b.ExternalQuotedAuthor, b.ExternalQuotedText, b.ExternalQuotedURL, b.BodyRuneCount, b.BodyBytes = u.Note, u.UpdatedAt, u.ExternalPostText, u.ExternalAuthorName, u.ExternalAuthorHandle, u.ExternalQuotedAuthor, u.ExternalQuotedText, u.ExternalQuotedURL, u.BodyRuneCount, u.BodyBytes
-		}
-	}
-	s.invalidateSearchCache()
-	return nil
-}
-func preserveLegacyXPostMeta(updated *model.AssetItem, rowNote, rowBody, rowMeta string, legacyGroupPost model.ExternalPostContent) (enc string, changed bool, err error) {
-	defer catchErr(&err)
-	if !model.IsXPostItem(*updated) || trim(updated.ExternalPostText) != "" {
-		return rowMeta, false, nil
-	}
-	src := firstNonEmpty(trim(updated.Note), trim(rowNote), trim(rowBody))
-	if src == "" || strings.HasPrefix(src, "--- AI · ") {
-		return rowMeta, false, nil
-	}
-	updated.Note = firstNonEmpty(trim(updated.Note), src)
-	legacy := model.ParseExternalPost(*updated)
-	if trim(legacy.Text) == "" {
-		legacy = legacyGroupPost
-	}
-	if txt := trim(legacy.Text); txt == "" || strings.HasPrefix(txt, "--- AI · ") {
-		return rowMeta, false, nil
-	}
-	updated.ExternalPostText, updated.ExternalAuthorName, updated.ExternalAuthorHandle, updated.ExternalQuotedAuthor, updated.ExternalQuotedText, updated.ExternalQuotedURL = legacy.Text, firstNonEmpty(updated.ExternalAuthorName, legacy.AuthorName), firstNonEmpty(updated.ExternalAuthorHandle, legacy.AuthorHandle), firstNonEmpty(updated.ExternalQuotedAuthor, legacy.QuotedAuthor), firstNonEmpty(updated.ExternalQuotedText, legacy.QuotedText), firstNonEmpty(updated.ExternalQuotedURL, legacy.QuotedURL)
-	meta := mustWrap(decodeExistingExternalMeta(rowMeta))("条目 %s 的外部元信息损坏，规则试跑结果未写入", updated.ID)
-	if !applyLegacyXPostToMeta(meta, *updated) {
-		return rowMeta, false, nil
-	}
-	rawBytes := mustWrap(json.Marshal(meta))("序列化旧库 X 帖子保全元信息失败")
-	guardf(len(rawBytes) > model.ExternalMetaMaxBytes, "%w：条目 %s", ai.ErrAIRuleOutputTooLarge, updated.ID)
-	return string(rawBytes), true, nil
-}
-func (s *LibraryStore) RuleOutputForItem(itemID, ruleID string) (text, modelName string, ok bool) {
-	if s == nil || s.db == nil || trim(itemID) == "" || trim(ruleID) == "" {
-		return "", "", false
-	}
-	group, found := s.GroupForItem(itemID)
-	if !found {
-		return "", "", false
-	}
-	rows, err := s.dbQuery(`SELECT COALESCE(external_meta, '') FROM items WHERE id = ?`, itemDBID(group.Cover))
-	if err != nil || len(rows.Values) == 0 {
-		return "", "", false
-	}
-	meta, err := decodeExistingExternalMeta(rowStr(rows.Values[0], 0))
-	if err != nil {
-		return "", "", false
-	}
-	outputs, _ := meta["ai_outputs"].(map[string]any)
-	entry, _ := outputs[ruleID].(map[string]any)
-	text, _ = entry["text"].(string)
-	modelName, _ = entry["model"].(string)
-	return text, modelName, text != ""
-}
-func (s *LibraryStore) resolveAIActionItem(itemID string) (model.AssetItem, error) {
-	key := trim(itemID)
-	if key == "" {
-		return model.AssetItem{}, errors.New("缺少条目标识，无法执行 AI 动作")
-	}
-	if item, ok := s.ItemByID(key); ok {
-		return item, nil
-	}
-	if item, ok := s.ItemByUID(key); ok {
-		return item, nil
-	}
-	return model.AssetItem{}, fmt.Errorf("找不到条目: %s", itemID)
-}
-func (s *LibraryStore) PrepareAIActionInput(itemID, selection string) (out AIActionInput, err error) {
-	defer catchErr(&err)
-	guard(s == nil, "资产库尚未初始化，无法准备 AI 动作输入")
-	item := must(s.resolveAIActionItem(itemID))
-	out = AIActionInput{ItemID: item.ID, Title: item.Title, CurrentNote: item.Note}
-	if sel := trim(selection); sel != "" {
-		out.Text = sel
-		return out, nil
-	}
-	members := []model.AssetItem{item}
-	if g, ok := s.GroupForItem(item.ID); ok && len(g.Members) > 0 {
-		members = g.Members
-	}
-	var bodies map[int64]string
-	if s.db != nil {
-		if dbIDs := groupMemberDBIDs(model.ItemGroup{Members: members}); len(dbIDs) > 0 {
-			_ = s.withDB(func(ctx context.Context) error { bodies, _ = s.readItemTextColumn(ctx, "body", dbIDs); return nil })
-		}
-	}
-	var blocks []string
-	for _, m := range members {
-		var parts []string
-		add := func(p, v string) {
-			if t := trim(v); t != "" {
-				parts = append(parts, p+t)
-			}
-		}
-		add("标题：", m.Title)
-		add("正文：", m.ExternalPostText)
-		if bodies != nil && trim(bodies[itemDBID(m)]) != trim(m.ExternalPostText) {
-			add("文档正文：", bodies[itemDBID(m)])
-		}
-		add("图片文字：", m.OCR.ExtractedText())
-		add("备注：", m.Note)
-		if len(parts) > 0 {
-			blocks = append(blocks, strings.Join(parts, "\n"))
-		}
-	}
-	out.Text = strings.Join(blocks, "\n\n")
-	return out, nil
-}
-func (s *LibraryStore) AIActionConfig(action string) (ai.AIConfig, error) {
+func (s *LibraryStore) DefaultChatAIConfig() (ai.AIConfig, error) {
 	if s == nil {
 		return ai.DefaultAIConfig(), errors.New("资产库尚未初始化，无法解析 AI 模型配置")
 	}
-	return s.AISettings().ResolveActionConfig(action)
-}
-func (s *LibraryStore) RunAIActionWithConfig(ctx context.Context, cfg ai.AIConfig, action, text, targetLang string) (ai.AIActionResult, error) {
-	var c ai.AIChatCompleter = ai.OpenAICompatClient{}
-	if s != nil {
-		if cc, ok := s.aiClientOrDefault().(ai.AIChatCompleter); ok {
-			c = cc
-		}
-	}
-	return ai.RunAIAction(ctx, c, cfg, ai.AIActionRequest{Action: action, Input: text, TargetLang: targetLang})
-}
-func (s *LibraryStore) RunAIAction(ctx context.Context, action, text, targetLang string) (ai.AIActionResult, error) {
-	cfg, err := s.AIActionConfig(action)
-	if err != nil {
-		return ai.AIActionResult{}, err
-	}
-	return s.RunAIActionWithConfig(ctx, cfg, action, text, targetLang)
-}
-func appendAIActionNote(existing, content string) string {
-	return pick(trim(existing) == "", trim(content), strings.TrimRight(existing, " \t\r\n")+"\n\n"+trim(content))
-}
-func (s *LibraryStore) ApplyAIActionNote(itemID, content, expectedNote string) (err error) {
-	defer catchErr(&err)
-	guard(trim(content) == "", "AI 产出为空，未写入备注")
-	check(s.requireDBWritable("将 AI 产出写入备注"))
-	item := must(s.resolveAIActionItem(itemID))
-	check(s.checkItemMetadataWritable(item))
-	guardf(item.Note != expectedNote, "%w：条目当前备注已变更，请重新生成并预览后再确认追加", ErrAIActionNoteConflict)
-	idx, dbID := s.findItemIndex(item.ID), itemDBID(item)
-	guardf(idx < 0 || dbID <= 0, "条目 %s 不存在或未落库，AI 产出未写入备注", item.ID)
-	rows := mustWrap(s.dbQuery(`SELECT COALESCE(note, ''), COALESCE(body, ''), COALESCE(external_meta, '') FROM items WHERE id = ? AND deleted_at IS NULL`, dbID))("读取条目当前备注失败")
-	guardf(len(rows.Values) == 0 || len(rows.Values[0]) < 3, "条目 %s 已不存在，AI 产出未写入备注", item.ID)
-	rowNote, rowBody, rowMeta := rowStr(rows.Values[0], 0), rowStr(rows.Values[0], 1), rowStr(rows.Values[0], 2)
-	guardf(rowNote != expectedNote, "%w：条目当前备注已在数据库中变更，请重新生成并预览后再确认追加", ErrAIActionNoteConflict)
-	candidate, baseNote, encodedMeta, metaChanged := cloneItem(s.baseItems[idx]), rowNote, rowMeta, false
-	if model.IsXPostItem(candidate) {
-		guard(!itemHasRecoverableXPostText(candidate, rowNote, rowBody), "该 X 帖子没有可保全的原帖正文，不支持「追加到备注」（避免误作原帖正文），请改用「另存为 Markdown」")
-		var legacyGroupPost model.ExternalPostContent
-		if g, ok := s.GroupForItem(candidate.ID); ok {
-			legacyGroupPost = model.ParseGroupPost(g)
-		}
-		var e error
-		encodedMeta, metaChanged, e = preserveLegacyXPostMeta(&candidate, rowNote, rowBody, rowMeta, legacyGroupPost)
-		check(e)
-		baseNote = trim(model.ExtractUserPostNote(candidate, model.ParseExternalPost(candidate)))
-	}
-	newNote, now := appendAIActionNote(baseNote, content), s.triageNow()
-	candidate.Note, candidate.UpdatedAt = newNote, now
-	if _, err := s.dbTx(appendNoteCASUpdateStmts(nil, "assetry-ai-action-note-cas-guard", dbID, &candidate, newNote, encodedMeta, metaChanged, rowNote, rowBody, rowMeta, now.UnixMilli())); err != nil {
-		guardf(strings.Contains(err.Error(), "NOT NULL"), "%w：写入期间备注已变更，请重试", ErrAIActionNoteConflict)
-		return fmt.Errorf("写入 AI 产出到备注失败: %w", err)
-	}
-	s.baseItems[idx] = candidate
-	s.bumpItemRevision(candidate.ID)
-	s.invalidateSearchCache()
-	return nil
-}
-func (s *LibraryStore) SaveAIActionMarkdown(itemID, title, content, targetMountUID string) (created model.AssetItem, err error) {
-	defer catchErr(&err)
-	guard(trim(content) == "", "AI 产出为空，未另存 Markdown")
-	source := must(s.resolveAIActionItem(itemID))
-	created = must(s.CreateNoteFromSource(source.ID, trim(targetMountUID), firstNonEmpty(trim(title), firstNonEmpty(trim(source.Title), "未命名资料")+"（AI 派生）"), content))
-	s.bumpItemRevision(created.ID)
-	return created, nil
+	return s.AISettings().ResolveDefaultChatConfig()
 }
 func casMetaStatement(id int64, encoded, rawMeta string) sqlite.Statement {
 	return stmt(`UPDATE items SET external_meta = ? WHERE id = ? AND COALESCE(external_meta, '') = ?`, encoded, id, rawMeta)

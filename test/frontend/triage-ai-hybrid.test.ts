@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
   cancelHybridSearch, createHybridSearchState, flushHybridSearch,
   HYBRID_KEYWORD_DELAY_MS, HYBRID_SEMANTIC_DELAY_MS, isCurrentHybridResponse,
   tickHybridSearch, updateHybridSearch,
 } from '../../frontend/src/utils/hybridSearch.ts'
-import {
-  appendAIActionNote, appendAIOutput, buildAIActionNoteDiff, insertAIOutput,
-} from '../../frontend/src/utils/aiActions.ts'
 
 test('hybridSearch: 120ms 关键词首出 + 300ms 语义重排 + 回车直达 + 过期丢弃', () => {
   let state = createHybridSearchState()
@@ -41,28 +38,38 @@ test('hybridSearch: 120ms 关键词首出 + 300ms 语义重排 + 回车直达 + 
   assert.deepEqual(kwFlushed.dispatches.map((d) => d.mode), ['keyword'])
 })
 
-test('aiActions: 备注 Diff 拼接与编辑器插入/追加', () => {
-  assert.equal(appendAIActionNote('', '结论一'), '结论一')
-  assert.equal(appendAIActionNote('原有备注', '新增摘要'), '原有备注\n\n新增摘要')
-  const diff = buildAIActionNoteDiff('第一行', 'AI 摘要')
-  assert.deepEqual(diff, [
-    { kind: 'same', text: '第一行' },
-    { kind: 'added', text: 'AI 摘要' },
-  ])
-  assert.equal(insertAIOutput('hello world', 'assetry', 6, 11), 'hello assetry')
-  assert.equal(appendAIOutput('正文', '附注'), '正文\n\n附注')
-})
+test('P0-A 减负守卫：AI 三动作、规则试跑与每日重温已彻底移除，仅保留极简模型设置与收藏自动摘要', () => {
+  for (const retired of [
+    'frontend/src/components/AIActionPanel.vue',
+    'frontend/src/utils/aiActions.ts',
+    'frontend/src/components/RediscoverStrip.vue',
+  ]) {
+    assert.equal(existsSync(retired), false, `退役文件不得重新出现：${retired}`)
+  }
 
-test('AIActionPanel: 真取消链路（requestId + cancel/切条目/卸载均调用 cancelAIAction）', () => {
-  const panel = readFileSync('frontend/src/components/AIActionPanel.vue', 'utf8')
+  const settings = readFileSync('frontend/src/components/SettingsModal.vue', 'utf8')
+  const inspector = readFileSync('frontend/src/components/InspectorPanel.vue', 'utf8')
+  const docs = readFileSync('frontend/src/components/DocsWorkbench.vue', 'utf8')
+  const app = readFileSync('frontend/src/App.vue', 'utf8')
   const client = readFileSync('frontend/src/api/client.ts', 'utf8')
   const ipc = readFileSync('frontend/src/types/ipc.ts', 'utf8')
 
-  assert.ok(ipc.includes('requestId?: string'), 'RunAIActionReq 必须包含 requestId 字段')
-  assert.ok(client.includes("callVoid('CancelAIAction'"), 'client.ts 必须暴露 cancelAIAction -> CancelAIAction')
-  assert.ok(panel.includes('assetryClient.cancelAIAction('), 'AIActionPanel.vue 必须调用 assetryClient.cancelAIAction')
-  assert.ok(panel.includes('requestId,'), 'AIActionPanel.vue 调用 runAIAction 时必须传入 requestId')
-  assert.ok(/function resetResult\(\)[\s\S]*?cancelActiveRequest\(\)/.test(panel), '切换条目重置时必须取消在途 AI 请求')
-  assert.ok(/function cancel\(\)[\s\S]*?cancelActiveRequest\(\)/.test(panel), '点击取消时必须取消在途 AI 请求')
-  assert.ok(/onBeforeUnmount\([\s\S]*?cancelActiveRequest\(\)/.test(panel), '面板卸载时必须取消在途 AI 请求')
+  for (const required of ['Base URL', 'API Key', '默认模型', '测试连通', '拉取模型', '收藏夹自动标题与概要', '补生成收藏夹摘要', '外部文本嵌入模型', '保存模型设置']) {
+    assert.ok(settings.includes(required), `极简模型设置页缺少必要入口：${required}`)
+  }
+  for (const forbidden of ['模型与规则', '启用模型池', '自定义 AI 规则', '抓取并试跑', '添加提供方', '功能绑定', '内容总结', '智能翻译', '提炼要点', '内容蒸馏']) {
+    assert.ok(!settings.includes(forbidden), `极简模型设置页不得残留已移除控制台项：${forbidden}`)
+  }
+  for (const src of [inspector, docs, app, client, ipc]) {
+    for (const sym of ['AIActionPanel', 'RediscoverStrip', 'RunAIAction', 'CancelAIAction', 'ApplyAIActionNote', 'SaveAIActionMarkdown', 'RunAIRuleTrial', 'ApplyAIRuleTrial', 'GetRediscover', 'DismissRediscover']) {
+      assert.ok(!src.includes(sym), `前端不得残留已退役符号：${sym}`)
+    }
+  }
+  assert.ok(client.includes("StartAISummaryBackfill"), '收藏夹自动标题与概要补生成入口必须保留')
+
+  // 硬红线：V6 SQLite item_triage 冻结建表 DDL 不得被删除，仅停止业务读写
+  const schema = readFileSync('internal/core/schema/sqlite_repo.go', 'utf8')
+  const storeOps = readFileSync('internal/core/store_ops.go', 'utf8')
+  assert.ok(schema.includes('CREATE TABLE IF NOT EXISTS item_triage'), '冻结的 V6 item_triage 迁移 DDL 必须完整保留')
+  assert.ok(!storeOps.includes('RediscoverItems') && !storeOps.includes('DismissRediscover'), 'core 业务层不得残留每日重温接口')
 })

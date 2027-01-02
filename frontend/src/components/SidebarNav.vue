@@ -487,7 +487,6 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </Teleport>
-    <slot />
   </aside>
 </template>
 <style scoped>

@@ -724,10 +724,6 @@ type (
 		Provider ai.AIProvider `json:"provider"`
 		Model    string        `json:"model"`
 	}
-	AIRuleTrialRequest struct {
-		Rule   ai.AIFeatureRule `json:"rule"`
-		ItemID string           `json:"itemId"`
-	}
 	PluginAssetsWriteDTO struct {
 		Targets []string `json:"targets"`
 		Kinds   []string `json:"kinds"`
@@ -841,30 +837,6 @@ type (
 		BaseURL        string `json:"baseUrl"`
 		Description    string `json:"description"`
 		RequiresAPIKey bool   `json:"requiresApiKey"`
-	}
-	RunAIActionRequest struct {
-		ItemID     string `json:"itemId"`
-		Action     string `json:"action"`
-		TargetLang string `json:"targetLang,omitempty"`
-		Selection  string `json:"selection,omitempty"`
-		RequestID  string `json:"requestId,omitempty"`
-	}
-	RunAIActionResponse struct {
-		Output      string `json:"output"`
-		Model       string `json:"model"`
-		Action      string `json:"action"`
-		CurrentNote string `json:"currentNote"`
-	}
-	ApplyAIActionNoteRequest struct {
-		ItemID       string `json:"itemId"`
-		Content      string `json:"content"`
-		ExpectedNote string `json:"expectedNote"`
-	}
-	SaveAIActionMarkdownRequest struct {
-		ItemID         string `json:"itemId"`
-		Title          string `json:"title,omitempty"`
-		Content        string `json:"content"`
-		TargetMountUID string `json:"targetMountUid,omitempty"`
 	}
 	SimilarItemsRequest struct {
 		ItemID string `json:"itemId"`

@@ -1,6 +1,6 @@
 # AsseTry · 进度总览
 
-**更新于 2027-01-02。** 主干已落地多目录资料库、悬浮挂线、混合检索、内置日记/便签扩展、个人资产树（V7）、标签规则组、去重与 028 独立栏精修。按修订后的 [产品定位与路线图](vision-and-architecture.md)（本地多模态资产底座 + 外部 Agent 共享记忆层 MCP），T01–T04 已合入 `main`；当前唯一 P0 主线为 [036 规格](specs/036-slim-cleanup-and-mcp-intake.md)：先执行 **T05 减负清理与设置瘦身**（删检查器 AI 三动作、AI 规则试跑、分诊/重温，瘦身模型配置至极简 `BaseURL + API Key + 默认模型`，冻结第三方插件生态），并同步打通 **T06 最小本地 MCP + 两套 Skill + 3 秒确认收稿流**（含客观画面短描述补齐无字搜图第 1 步）。过 P0 真实使用闸门后再进入 P1（T07 数据驱动车厢视图与检索补强）。
+**更新于 2027-01-02。** 主干已落地多目录资料库、悬浮挂线、混合检索、内置日记/便签扩展、个人资产树（V7）、标签规则组、去重与 028 独立栏精修。按修订后的 [产品定位与路线图](vision-and-architecture.md)（本地多模态资产底座 + 外部 Agent 共享记忆层 MCP），T01–T04 已合入 `main`；当前唯一 P0 主线为 [036 规格](specs/036-slim-cleanup-and-mcp-intake.md)：**P0-A（T05 减负清理与设置瘦身）** 已在分支 `feat/036-p0a-slim-cleanup` 完成开发与全量实机核查待合入 `main`，下一步为 **P0-B（T06 最小本地 MCP + 两套 Skill + 3 秒确认收稿流）**（含客观画面短描述补齐无字搜图第 1 步）。过 P0 真实使用闸门后再进入 P1（T07 数据驱动车厢视图与检索补强）。
 
 ## 一、怎么看（状态约定）
 
@@ -37,7 +37,7 @@
 | 21. 个人标签、属性搜索与历史素材召回 | `[x]` 已完成（已合入 `main`） | [033](specs/033-tags-and-search.md) | 2027-01-01 完成并于 `505a9b5` 合入 `main`：全量 11 步与竞态检查通过；三图隔离库验证 9:16、保存搜索重启与移除、候选拒绝与确认、别名精确搜索、归档恢复和删除撤回。未用个人库校准相似度或做万图压测。 |
 | 22. 智能标签规则组（ALL / ANY / NOT 反膨胀方案） | `[x]` 已完成（已合入 `main`） | [035](specs/035-smart-tag-groups.md) | 2027-01-02 合入 `main`：复用并扩展 `SmartView` 增加 `tagsAny` / `tagsNot` 可选槽（零 SQLite DDL / 零 V8 迁移），统一覆盖 `filterByTagRules` 与 `discover`（含别名解析、空槽过滤与缓存键隔离）；侧栏「标签」支持小三角折叠与双页新建/编辑弹窗（含实时命中计数预览）；单标签重命名/合并/删除同步更新规则组引用。已废弃纯词抽屉分支 `feat/tag-groups` 并同步修订 `033-tags-and-search.md` 与 `architecture.md`。 |
 | 23. 手动保存与复用作品（T04） | `[x]` 已完成（已合入 `main`） | [034](specs/034-work-reuse.md) | 2027-01-01 于 `047417d` 合入 `main`：落地独立作品身份、主库多选/单选收稿、采用稿精选与跨文件修订、局部标注/更正判断（不增版）与「继续工作」打包导出；隔离库与桌面实测通过，待补 Finder 实际拖放与原生目录选择验收。原自由画布/手工连线设想已于 2027-01-02 废弃，改为过 P0 闸门后在 T07 升级为纯数据自动渲染的车厢版本视图。 |
-| 24. P0 减负清理与最小本地 MCP 收稿闭环（T05 + T06） | `[ ]` 规格待确认 | [036](specs/036-slim-cleanup-and-mcp-intake.md) | 2027-01-02 已对齐产品定位与 T01–T12 路线并产出单页规格：P0-A 删除检查器 AI 三动作、自定义 AI 规则试跑与分诊/重温并瘦身模型设置；P0-B 落地 6 工具本地 MCP（含 `visual_caption` 画面短描述）、主窗 3 秒确认收稿卡与两套标准 Skill。 |
+| 24. P0 减负清理与最小本地 MCP 收稿闭环（T05 + T06） | `[>]` P0-A 完成待合入，P0-B 待开发 | [036](specs/036-slim-cleanup-and-mcp-intake.md) | 2027-01-02 在 `feat/036-p0a-slim-cleanup` 完成 P0-A（T05）：移除检查器/文档工作台 AI 三动作、自定义 AI 规则试跑、分诊与每日重温（保留冻结 V6 `item_triage` DDL），模型设置瘦身为极简 `Base URL + API Key + 默认模型` + 收藏自动摘要 + 语义搜索，并顺手修复 `AISummaryProgress` 缺 JSON 标签导致进度空白的隐藏缺陷；`verify.sh` 11 步 + `-race` 与隔离实机核查全绿，待合入 `main` 后启动 P0-B（T06 最小 MCP）。 |
 
 ## 三、下一步（待办板）
 
@@ -48,7 +48,7 @@
 - [x] [T03 离线交互原型](prototypes/asset-journey/index.html)。秋老师同意沿用收稿、对照与继续流程作为 T04 基础。原型仅在本页保留数据，未接生产库。
 - [x] [T04 手动保存与复用](specs/034-work-reuse.md)（最小实现已于 `047417d` 合入 `main`；保留内核与导出，废弃手工自由画布与手工拉线）。主库多选「整理为作品」或单选「作品与版本」，可先保存过程，再选稿精选、跨文件修订、圈选和更正。仍需从 Finder 实际拖入和拖出、核对原生目录选择，并修复主库内资产无法拖入弹窗的已知体验问题。
   - `./scripts/verify.sh` 11 步及竞态检查通过，前端 227、扩展 51、Swift 42 项。隔离库与桌面实测通过；已有 AI 摘要通知合并测试偶发超出次数，未改动的 `505a9b5` 重跑 20 次失败 3 次。
-- [ ] **P0-A · [T05 系统减负清理与设置瘦身](specs/036-slim-cleanup-and-mcp-intake.md#二p0-a-规格t05-系统减负清理与设置瘦身)**：删除检查器 AI 总结/翻译/提炼、自定义 AI 规则试跑、分诊与每日重温（不改冻结 V6 `item_triage` DDL）；模型设置瘦身为极简 `BaseURL + API Key + 默认模型`（保留收藏自动标题/概要）。
+- [x] **P0-A · [T05 系统减负清理与设置瘦身](specs/036-slim-cleanup-and-mcp-intake.md#二p0-a-规格t05-系统减负清理与设置瘦身)**（2027-01-02 已于 `feat/036-p0a-slim-cleanup` 完成，待合入 `main`）：已移除检查器/文档工作台 AI 三动作（`AIActionPanel.vue`/`aiActions.ts` 及后端接口）、自定义 AI 规则试跑、分诊与每日重温（`RediscoverStrip.vue` 及业务读写，保留冻结 V6 `item_triage` DDL）；设置页「模型」瘦身为极简 `Base URL + API Key + 默认模型` + 预设 + 收藏自动标题/概要与可选外部嵌入，兼容历史 `ai-config.json` v1/v2 不丢密钥并修复 `AISummaryProgress` JSON 标签缺失；`./scripts/verify.sh` 11 步 + `-race`、236 项前端单测（含 `SettingsModal` 模型区 SSR 回归与 P0-A 防退化守卫）及隔离桌面实机核查全绿（宿主机截屏配置零变动）。
 - [ ] **P0-B · [T06 最小本地 MCP + 两套 Skill + 3 秒确认收稿流](specs/036-slim-cleanup-and-mcp-intake.md#三p0-b-规格t06-最小本地-mcp--两套-skill--3-秒确认收稿流)**：5 个 L0 只读原子工具 + `propose_work_intake`（带 15–30 字 `visual_caption` 画面短描述进 FTS5 补齐无字搜图）+ 主窗 3 秒白盒确认卡（永不静默写树）+ `assetry-save-work` / `assetry-resume-work` 两套 Skill。
 - [ ] **P1 · T07 数据驱动的车厢版本视图 + 检索定位增强**（过 P0 闸门后启动）：基于真实跑出的 5–10 个作品自动渲染车厢链、点主卡轻展过程稿与 `derived_from` 自动衍生线；按真实召回反馈决定是否启用无字搜图第 2 步及只读兼容 Magpie / CC Switch。
 - [ ] **P1 · T09 按需能力复用（轻量化）**：仅在多次真实复用后，由人主动触发外部 Agent 基于正反例沉淀为极简 Markdown / Skill。

@@ -53,7 +53,7 @@ test('界面守卫：所有预览与缩略图禁止 WebView 原生低清图拖�
     assert.ok(code.includes('@dragstart.prevent'), `${rel} 应拦截原生低清缩略图 dragstart`)
     assert.ok(code.includes('draggable: false') || code.includes('draggable="false"'), `${rel} 缩略图 img 应设 draggable=false`)
   }
-  for (const rel of ['components/DocsWorkbench.vue', 'components/RediscoverStrip.vue', 'components/SimilarItemsSection.vue', 'components/MiniPopoverView.vue', 'components/AssetVersionStrip.vue']) {
+  for (const rel of ['components/DocsWorkbench.vue', 'components/SimilarItemsSection.vue', 'components/MiniPopoverView.vue', 'components/AssetVersionStrip.vue']) {
     const code = readSrc(rel)
     assert.ok(code.includes('draggable: false') || code.includes('draggable="false"'), `${rel} 图片应禁用原生缩略图拖拽`)
   }

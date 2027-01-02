@@ -288,18 +288,18 @@ CREATE UNIQUE INDEX idx_items_rel_path
   - 用户手动改名自动写入 `external_meta.title_locked = true`；队列写回时先在数据库侧复验 `title_locked` 并用原值 CAS 事务守卫提交，多成员组按 `processing > pending > failed > 全员 ready > ""` 聚合状态；成功同步更新同组全部成员 `items.name` 与 `items_fts`，失败仅记 `ai_title_status="failed"` 与脱敏 `ai_title_error`，绝不覆写原规则标题。
   - 只读打开、失联、关闭、切库与停止补生成均推进队列代际作废在飞结果；`ResetInterruptedAISummary` 在可写开库时回收遗留 `processing` 状态。
 
-### 4.11 软件更新契约、偏好持久化与规则三段式试跑（011，UI 已由 Vue 3 承接）
+### 4.11 软件更新契约与偏好持久化（011，UI 已由 Vue 3 承接）
 
 - **软件更新契约（`internal/core/store.go`）**：`UpdateService` 定义检查/下载/安装契约，默认注入 `UnconfiguredUpdateService` 如实反馈「尚未接入」，绝不伪造「已是最新」。
 - **偏好持久化（`internal/ui/preferences.go`）**：`preferences.json` 存本地账户档案、外观（Pond 浅/暗/跟随系统、15 色强调色、字体与字号缩放）、画廊模式/密度/卡片大小、挂线配置、收藏平台表、截屏清理周期与保存搜索/规则组（`tags`/`tags_any`/`tags_not`），严禁界面状态回流 `internal/core`。
-- **AI 功能规则与三段式单条试跑（`internal/core/ai/settings.go`、`internal/core/ai.go`；2027-01-02 已拍板于 [036 P0-A](specs/036-slim-cleanup-and-mcp-intake.md) 整体移除）**：现存实现含内置「内容蒸馏」规则与自定义规则三段试跑（`PrepareAIRuleTrial` → `RunAIRuleTrial` → `ApplyAIRuleTrial`），待 036 清理落地后撤销本项。
+- **AI 功能规则与三段式单条试跑（已于 [036 P0-A](specs/036-slim-cleanup-and-mcp-intake.md) 移除）**：内置「内容蒸馏」规则与自定义规则三段试跑（`PrepareAIRuleTrial` / `RunAIRuleTrial` / `ApplyAIRuleTrial`）及设置页规则编辑器已全部移除；历史 `ai-config.json` 中的 `rules` 字段在加载时安全忽略。
 
-### 4.12 AI 完整标题与概要、多选参数模型池（012）
+### 4.12 收藏夹 AI 完整标题与概要、极简单连接模型设置（012 / 036 P0-A）
 
 - **标题与完整概要双输出闭环（`internal/core/ai/client.go`、`internal/core/ai.go`）**：
-  - `AITitleSummaryClient.SummarizeTitleAndSummary`（兼容既有 `SummarizeTitle` 替身）单次请求结构化返回精炼标题与完整概要（上限 1200 字，支持 JSON / Markdown 代码块 / 多行纯文本容错解析）；领取任务自动读入组内 `ocr_text`，并按所选模型的 `ContextWindow`、`MaxOutputTokens`、`ReasoningEffort`、`Temperature` 动态调整输入与输出上限。
-  - 概要落盘于 `external_meta.ai_summary`（零 SQLite 迁移），`BuildItemFTSBody` 同时索引 `AISummary` 与 `AIOutputs`；已总结条目在批量总结时自动跳过；帖子流卡片（`CollectionsFeed.vue`）不展示多余 AI 状态标，右侧检查器（`InspectorPanel.vue`）展示「AI 概要」与「AI 规则产出」，锁定标题时走 `SummaryOnly=true` 仅更新概要。
-- **多选参数模型池（`internal/core/ai/settings.go`、`SettingsModal.vue`；2027-01-02 已拍板冻结并于 [036 P0-A](specs/036-slim-cleanup-and-mcp-intake.md) 瘦身）**：现存 `AIProvider.EnabledModels` 支持单模型独立配置与 6 功能绑定；后续保留收藏夹自动标题/概要与极简「`BaseURL + API Key + 默认模型`」，向后兼容读取历史 `ai-config.json` v2 不丢失密钥。
+  - `AITitleSummaryClient.SummarizeTitleAndSummary`（兼容既有 `SummarizeTitle` 替身）单次请求结构化返回精炼标题与完整概要（上限 1200 字，支持 JSON / Markdown 代码块 / 多行纯文本容错解析）；领取任务自动读入组内 `ocr_text`，并按模型配置动态调整输入与输出上限。
+  - 概要落盘于 `external_meta.ai_summary`（零 SQLite 迁移），`BuildItemFTSBody` 索引 `AISummary`；已总结条目在批量总结时自动跳过；帖子流卡片（`CollectionsFeed.vue`）不展示多余 AI 状态标，右侧检查器（`InspectorPanel.vue`）展示「AI 概要」，锁定标题时走 `SummaryOnly=true` 仅更新概要；`AISummaryProgress` 显式声明小写 JSON 标签同步前端补生成进度。
+- **极简模型设置（`internal/core/ai/settings.go`、`SettingsModal.vue`）**：036 P0-A 已移除多模型搜索池、单模型 6 参数微调与 6 功能绑定控制台，设置页「模型」区收敛为极简单连接（预设快捷填充 + `Base URL + API Key + 默认模型 + 超时` + 连通测试/拉取模型 + 收藏夹自动标题与概要开关及补生成 + 语义搜索状态与可选外部文本嵌入模型）；后端保留 `AIProvider.DefaultModel` / `ResolveDefaultChatConfig` 与历史 `ai-config.json` v1/v2 兼容读取，保存时保留历史额外提供方密钥不丢失。
 
 ### 4.13 缩略图自愈、可见优先与卡片媒体降级（019）
 
@@ -500,7 +500,7 @@ flowchart LR
 
 ### 9.2 单轨默认 Vue 3 主窗与原生 Metal 刘海（`frontend/` + `internal/ui/`）
 
-- 启动直进默认「资产」主页，Vue 3 主窗为唯一默认主窗口，与原生 Metal 顶部刘海（`internal/ui/notch.go` + `notch_darwin.go`）同进程共存；四分区设置以原生 `<dialog>` 抽屉内嵌于主窗，覆盖账户档案、外观实时主题、快捷栏配置、AI 提供方/模型池/三段式规则试跑、数据目录迁移与扩展配对。
+- 启动直进默认「资产」主页，Vue 3 主窗为唯一默认主窗口，与原生 Metal 顶部挂线（`internal/ui/notch.go` + `notch_darwin.go`）同进程共存；五分区设置（通用/外观/顶部挂线/插件/模型）内嵌于主窗，覆盖账户档案、外观实时主题、挂线与截屏接管、内置插件、极简模型连接（`Base URL + API Key + 默认模型` + 收藏自动摘要 + 语义搜索）、数据目录迁移与扩展配对。
 - 前端依赖最小化收敛在 `frontend/`（`vue` + `vite` / `@vitejs/plugin-vue` / `typescript` / `vue-tsc`，`pnpm` 锁文件管理），经 `frontend/embed.go` 嵌入主二进制并通过 `assetry-app://app/` 提供静态资源；文件拖入唯一入口为 Go 侧 `vueWin.OnFileDrop` 接入异步三段式收容管线。
 - 虚拟瀑布流（`GalleryView.vue`）与收藏帖子流（`CollectionsFeed.vue`）采用绝对定位虚拟滚动（缓冲区 ±600px、DOM 上限 40 节点、卡片零 `backdrop-filter`），资产主页提供真实挂载数据驱动的「交互树（概念）」切换视图；文档工作台支持只读目录内嵌阅读与三元组冲突「重新载入 / 另存副本」。
 - 原生菜单、顶部刘海与后台队列通过 `assetry:changed`、`assetry:notice`、`assetry:open-settings` 与 `assetry:select-item` 四个事件与 Vue 3 主窗实时联动。
@@ -548,13 +548,13 @@ flowchart LR
 - **三维负载节流（`internal/core/pace/`，受 `verify.sh` 叶子包守卫约束）**：每 5s 通过 purego/sysctl/IOKit/Foundation 采样内存压力（`kern.memorystatus_vm_pressure_level`）、电池态、热状态（含 20s 冷却缓冲）与窗口聚焦/隐藏态。高温、内存高压或窗口隐藏触发 `paused` 暂停后台队列；失焦（`2.5x`）、电池（`2.5x`）或 `fair` 热态（`2x`，封顶 `4x`）触发 `reduced` 延后重泵（经 `paceDelayedGrant` 一次性放行窗口，避免失焦卡死挂线收容或定时器死循环），同步向前端派发 `assetry:pace-changed` 控制 `html[data-motion-paused]`。
 - **SQLite V6 派生表与视觉防闪**：`V1–V6` DDL 冻结不变；`V5 → V6` 强制生成独立不轮转 `pre-v6` 备份，单事务幂等建 3 张派生表（`item_visual`、`item_triage`、`item_embeddings`，`ON DELETE CASCADE`），不 `ALTER` 宽化 `items` 主表。Go 侧纯标准库生成 4×3 BlurHash 与 4096 桶 Top5 主色板；前端提供 32×32 BlurHash 惰性解码（单卡 ~0.14 ms）与 `useHeldImage` 双层暂留防闪切图（250ms 封顶；021 移除死锁的原图高清解码队列并改为首帧交由 DOM 直载、卸载与换源 URL 严格校验）。
 
-### 11.3 每日重温与确定性规则铁律（已拍板于 [036 P0-A](specs/036-slim-cleanup-and-mcp-intake.md) 移除）
+### 11.3 分诊与每日重温（已于 [036 P0-A](specs/036-slim-cleanup-and-mcp-intake.md) 移除）
 
-- 018 阶段落地的分诊与每日重温（`RediscoverStrip.vue`、`GetRediscover`/`DismissRediscover` 及 `core` 业务方法）已确认在生产场景无实用价值，将于 `036` P0-A 清理移除；历史冻结 V6 `item_triage` 建表 DDL 保持不变。
+- 018 阶段落地的分诊与每日重温（`RediscoverStrip.vue`、`GetRediscover`/`DismissRediscover` 及 `core` 分诊/重温业务方法）已于 `036` P0-A 清理移除；历史冻结 V6 `item_triage` 建表 DDL 保持不变；确定性规则铁律（`ValidateDeterministic*`）继续保护 `SaveSmartViews`。
 
-### 11.4 基础 AI 动作与安全写回（已拍板于 [036 P0-A](specs/036-slim-cleanup-and-mcp-intake.md) 移除）
+### 11.4 检查器 AI 三动作（已于 [036 P0-A](specs/036-slim-cleanup-and-mcp-intake.md) 移除）
 
-- 018 阶段落地的检查器三动作（总结/翻译/提炼要点，`AIActionPanel.vue` 与对应后端动作接口）已确认由外部对话工具承担、将于 `036` P0-A 清理移除；收藏夹自动标题与概要队列及极简 `BaseURL + API Key + 默认模型` 配置予以保留。
+- 018 阶段落地的检查器与文档工作台 AI 三动作（总结/翻译/提炼要点，`AIActionPanel.vue`、`aiActions.ts` 及 `facade`/`core` 对应动作接口）已于 `036` P0-A 清理移除；收藏夹自动标题与概要队列及极简 `Base URL + API Key + 默认模型` 配置予以保留。
 
 ### 11.5 双引擎语义嵌入与 RRF（k=60）混合检索（`ocr-helper/.../Embedder.swift`、`internal/core/embeddings.go`、`facade`）
 

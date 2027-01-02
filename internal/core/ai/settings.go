@@ -2,7 +2,6 @@ package ai
 
 import (
 	"assetry/internal/core/appconfig"
-	"assetry/internal/core/model"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -18,47 +17,28 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 const (
-	AISettingsVersion            = 2
-	AIProviderKindOpenAICompat   = "openai_compat"
-	AIFeatureTitleSummary        = "title_summary"
-	AIFeatureDistill             = "distill"
-	AIFeatureSummarize           = "summarize"
-	AIFeatureTranslate           = "translate"
-	AIFeatureKeyPoints           = "key_points"
-	AIFeatureEmbedding           = "embedding"
-	AIRuleKindDistill            = "distill"
-	AIRuleKindCustom             = "custom"
-	AIRuleAreaAll                = "all"
-	AIRuleAreaMaterials          = "materials"
-	AIRuleAreaCollections        = "collections"
-	AIRuleOutputTargetMeta       = "meta"
-	AIRuleOutputTargetNoteAppend = "note_append"
-	AIRuleOutputFormatPlain      = "plain"
-	AIRuleOutputFormatBullets    = "bullets"
-	AIRuleOutputFormatMarkdown   = "markdown"
-	AIMaxFetchedModels           = 500
-	AIRulePromptMaxRunes         = 4000
-	AIRuleOutputMinChars         = 80
-	AIRuleOutputMaxChars         = 2000
-	AIRuleOutputDefaultMax       = 600
-	AIModelDefaultContext        = 32000
-	AIModelMinContext            = 1024
-	AIModelMaxContext            = 2000000
-	AIModelDefaultMaxOutput      = 1024
-	AIModelMinMaxOutput          = 64
-	AIModelMaxMaxOutput          = 65536
-	AIReasoningDefault           = ""
-	AIReasoningOff               = "off"
-	AIReasoningLow               = "low"
-	AIReasoningMedium            = "medium"
-	AIReasoningHigh              = "high"
-	AIReasoningXHigh             = "xhigh"
-	defaultAITimeoutSec          = 20
-	maxAITimeoutSec              = 120
+	AISettingsVersion          = 2
+	AIProviderKindOpenAICompat = "openai_compat"
+	AIFeatureTitleSummary      = "title_summary"
+	AIFeatureEmbedding         = "embedding"
+	AIMaxFetchedModels         = 500
+	AIModelDefaultContext      = 32000
+	AIModelMinContext          = 1024
+	AIModelMaxContext          = 2000000
+	AIModelDefaultMaxOutput    = 1024
+	AIModelMinMaxOutput        = 64
+	AIModelMaxMaxOutput        = 65536
+	AIReasoningDefault         = ""
+	AIReasoningOff             = "off"
+	AIReasoningLow             = "low"
+	AIReasoningMedium          = "medium"
+	AIReasoningHigh            = "high"
+	AIReasoningXHigh           = "xhigh"
+	defaultAITimeoutSec        = 20
+	maxAITimeoutSec            = 120
 )
 
 type aiConfigFileKind int
@@ -98,7 +78,6 @@ type (
 		Version   int                         `json:"version"`
 		Providers []AIProvider                `json:"providers"`
 		Features  map[string]AIFeatureBinding `json:"features"`
-		Rules     []AIFeatureRule             `json:"rules"`
 	}
 	AIProvider struct {
 		ID            string           `json:"id"`
@@ -107,6 +86,7 @@ type (
 		BaseURL       string           `json:"base_url"`
 		APIKey        string           `json:"api_key"`
 		TimeoutSec    int              `json:"timeout_sec"`
+		DefaultModel  string           `json:"default_model,omitempty"`
 		Models        AIModelCache     `json:"models"`
 		EnabledModels []AIEnabledModel `json:"enabled_models,omitempty"`
 	}
@@ -133,48 +113,6 @@ type (
 		ProviderID string `json:"provider_id"`
 		Model      string `json:"model"`
 	}
-	AIFeatureRule struct {
-		ID         string       `json:"id"`
-		Name       string       `json:"name"`
-		Kind       string       `json:"kind"`
-		Enabled    bool         `json:"enabled"`
-		ProviderID string       `json:"provider_id"`
-		Model      string       `json:"model"`
-		Scope      AIRuleScope  `json:"scope"`
-		Prompt     string       `json:"prompt"`
-		Output     AIRuleOutput `json:"output"`
-		UpdatedAt  int64        `json:"updated_at"`
-	}
-	AIRuleScope struct {
-		LibraryRoot string   `json:"library_root"`
-		Area        string   `json:"area"`
-		Platforms   []string `json:"platforms"`
-		Kinds       []string `json:"kinds"`
-		Tags        []string `json:"tags"`
-	}
-	AIRuleOutput struct {
-		Target   string `json:"target"`
-		Format   string `json:"format"`
-		MaxChars int    `json:"max_chars"`
-	}
-	AIRuleTrialInput struct {
-		Rule   AIFeatureRule
-		ItemID string
-	}
-	AIRuleTrialJob struct {
-		Rule                                                  AIFeatureRule
-		ItemID, GroupKey, ProviderID, Model, OCRText, NoteRaw string
-		MemberIDs, MetaRaw, NoteRaws                          []string
-		InScope                                               bool
-		Generation                                            int64
-		Input                                                 AISummaryInput
-	}
-	AIRuleTrialResult struct {
-		RuleID, RuleName, ItemID, GroupKey, Model, Output, Target, Format, NoteRaw string
-		InScope                                                                    bool
-		MemberIDs, MetaRaw, NoteRaws                                               []string
-		Generation                                                                 int64
-	}
 	AISummaryInput struct {
 		Platform, AuthorName, AuthorHandle, Text, QuotedAuthor, QuotedText, Note, CurrentTitle, OCRText string
 		Tags                                                                                            []string
@@ -196,9 +134,8 @@ type (
 )
 
 var (
-	ErrAIRuleOutputTooLarge = errors.New("AI 产出写入后会超过 16KB 元信息上限，请调小字数上限")
-	aiAllFeatures           = []string{AIFeatureTitleSummary, AIFeatureDistill, AIFeatureSummarize, AIFeatureTranslate, AIFeatureKeyPoints, AIFeatureEmbedding}
-	aiDeniedPrefixes        = func() []netip.Prefix {
+	aiAllFeatures    = []string{AIFeatureTitleSummary, AIFeatureEmbedding}
+	aiDeniedPrefixes = func() []netip.Prefix {
 		raw := []string{"0.0.0.0/8", "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "255.255.255.255/32", "::/128", "::1/128", "fc00::/7", "fe80::/10"}
 		out := make([]netip.Prefix, len(raw))
 		for i, s := range raw {
@@ -249,7 +186,6 @@ func defaultOrClamp(v, def, lo, hi int) int {
 }
 func DefaultAIConfig() AIConfig              { return AIConfig{TimeoutSec: defaultAITimeoutSec} }
 func NewAIProviderID() string                { return newRandomHexID("p_") }
-func NewAIRuleID() string                    { return newRandomHexID("r_") }
 func (m AIEnabledModel) DisplayName() string { return firstNonEmpty(m.Alias, m.ID) }
 func DeterministicForbiddenFields() []string { return slices.Clone(deterministicForbiddenFields) }
 func BuildChatCompletionsURL(u string) (string, error) {
@@ -257,9 +193,6 @@ func BuildChatCompletionsURL(u string) (string, error) {
 }
 func BuildModelsURL(u string) (string, error)     { return buildEndpointURL(u, "/models", true) }
 func BuildEmbeddingsURL(u string) (string, error) { return buildEndpointURL(u, "/embeddings", true) }
-func IsAIActionFeature(a string) bool {
-	return slices.Contains([]string{AIFeatureSummarize, AIFeatureTranslate, AIFeatureKeyPoints}, strings.TrimSpace(a))
-}
 func AIProviderPresets() []AIProviderPreset {
 	return []AIProviderPreset{{ID: "openai_compat", Name: "OpenAI 兼容（自定义）", Kind: AIProviderKindOpenAICompat, BaseURL: "https://api.openai.com/v1", Description: "填写任意 OpenAI 兼容接口地址（公网须为 https，本机环回可用 http），并填入 API Key", RequiresAPIKey: true}, {ID: "ollama", Name: "Ollama（本机）", Kind: AIProviderKindOpenAICompat, BaseURL: "http://127.0.0.1:11434/v1", Description: "本机 Ollama 服务，默认端口 11434，无需 API Key"}, {ID: "lm_studio", Name: "LM Studio（本机）", Kind: AIProviderKindOpenAICompat, BaseURL: "http://127.0.0.1:1234/v1", Description: "本机 LM Studio 服务，默认端口 1234，无需 API Key"}}
 }
@@ -316,15 +249,12 @@ func (s AISettings) AllEnabledModels() []AIModelPoolOption {
 	}
 	return out
 }
-func DefaultDistillRule() AIFeatureRule {
-	return AIFeatureRule{ID: "r_builtin_distill", Name: "内容蒸馏", Kind: AIRuleKindDistill, Scope: AIRuleScope{Area: AIRuleAreaCollections}, Prompt: "请提炼这条内容的核心观点、关键事实与可执行启发，避免空泛套话，直接输出精炼要点。", Output: AIRuleOutput{Target: AIRuleOutputTargetMeta, Format: AIRuleOutputFormatBullets, MaxChars: AIRuleOutputDefaultMax}}
-}
 func DefaultAISettings() AISettings {
 	f := make(map[string]AIFeatureBinding, len(aiAllFeatures))
 	for _, id := range aiAllFeatures {
 		f[id] = AIFeatureBinding{}
 	}
-	return AISettings{Version: AISettingsVersion, Providers: []AIProvider{}, Features: f, Rules: []AIFeatureRule{DefaultDistillRule()}}
+	return AISettings{Version: AISettingsVersion, Providers: []AIProvider{}, Features: f}
 }
 func AISettingsRevision(s AISettings) string {
 	data, err := json.Marshal(s)
@@ -362,51 +292,31 @@ func (s AISettings) ResolveFeature(featureID string) (AIConfig, error) {
 	}
 	return AIConfig{Model: strings.TrimSpace(b.Model), TimeoutSec: defaultAITimeoutSec}, fmt.Errorf("功能 %s 绑定的模型提供方不存在，请重新选择", featureID)
 }
-func (s AISettings) ResolveRuleConfig(rule AIFeatureRule) (AIConfig, string, error) {
-	pid, mid := strings.TrimSpace(rule.ProviderID), strings.TrimSpace(rule.Model)
-	if pid == "" {
-		if d, ok := s.Features[AIFeatureDistill]; ok {
-			pid, mid = strings.TrimSpace(d.ProviderID), firstNonEmpty(mid, d.Model)
-		}
-	}
-	if pid == "" {
-		return DefaultAIConfig(), "", errors.New("请先为该规则或「内容蒸馏」选择一个模型提供方")
-	}
-	p, ok := s.ResolveProvider(pid)
-	if !ok {
-		return DefaultAIConfig(), "", errors.New("规则绑定的模型提供方不存在，请重新选择")
-	}
-	if mid == "" {
-		return DefaultAIConfig(), p.ID, errors.New("请先为该规则选择或填写模型名称")
-	}
-	return buildAIConfigFromProvider(p, mid, true), p.ID, nil
-}
-func (s AISettings) ResolveActionConfig(action string) (AIConfig, error) {
-	act := strings.TrimSpace(action)
-	if !IsAIActionFeature(act) && act != AIFeatureTitleSummary && act != AIFeatureDistill {
-		return DefaultAIConfig(), fmt.Errorf("未知的基础 AI 动作：%s（只支持总结、翻译、提炼要点）", act)
-	}
+func (s AISettings) ResolveDefaultChatConfig() (AIConfig, error) {
 	finish := func(p AIProvider, modelID string) AIConfig {
 		cfg := buildAIConfigFromProvider(p, modelID, true)
 		cfg.ContextWindow = defaultOrClamp(cfg.ContextWindow, AIModelDefaultContext, AIModelMinContext, AIModelMaxContext)
 		cfg.MaxOutputTokens = defaultOrClamp(cfg.MaxOutputTokens, AIModelDefaultMaxOutput, AIModelMinMaxOutput, AIModelMaxMaxOutput)
 		return cfg
 	}
-	for _, fid := range []string{act, AIFeatureTitleSummary, AIFeatureDistill} {
-		if b := s.Features[fid]; strings.TrimSpace(b.ProviderID) != "" && strings.TrimSpace(b.Model) != "" {
-			if p, found := s.ResolveProvider(b.ProviderID); found {
-				return finish(p, b.Model), nil
+	if b := s.Features[AIFeatureTitleSummary]; strings.TrimSpace(b.ProviderID) != "" {
+		if p, found := s.ResolveProvider(b.ProviderID); found {
+			if mid := firstNonEmpty(b.Model, p.DefaultModel); mid != "" {
+				return finish(p, mid), nil
 			}
 		}
 	}
 	for _, p := range s.Providers {
+		if mid := firstNonEmpty(p.DefaultModel); mid != "" {
+			return finish(p, mid), nil
+		}
 		for _, m := range p.EnabledModels {
 			if id := strings.TrimSpace(m.ID); id != "" {
 				return finish(p, id), nil
 			}
 		}
 	}
-	return DefaultAIConfig(), errors.New("尚未配置可用的 AI 模型：请先在设置里添加提供方（如 Ollama 或 LM Studio）并选择或填写模型名，基础 AI 动作会自动复用已配置的模型")
+	return DefaultAIConfig(), errors.New("尚未配置可用的 AI 模型：请先在设置页填写 Base URL、API Key（如需）与默认模型")
 }
 func inspectAIConfigFile(path string) (aiConfigFileState, error) {
 	data, exists, err := appconfig.ReadConfigFile(path)
@@ -457,7 +367,7 @@ func inspectAIConfigFile(path string) (aiConfigFileState, error) {
 func settingsFromV1(cfg AIConfig) AISettings {
 	s := DefaultAISettings()
 	if cfg.BaseURL != "" || cfg.Model != "" || cfg.APIKey != "" || cfg.Enabled {
-		p := AIProvider{ID: "p_default_v1", Name: "默认接口", Kind: AIProviderKindOpenAICompat, BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, TimeoutSec: cfg.TimeoutSec}
+		p := AIProvider{ID: "p_default_v1", Name: "默认接口", Kind: AIProviderKindOpenAICompat, BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, TimeoutSec: cfg.TimeoutSec, DefaultModel: cfg.Model}
 		s.Providers, s.Features[AIFeatureTitleSummary] = []AIProvider{p}, AIFeatureBinding{Enabled: cfg.Enabled, ProviderID: p.ID, Model: cfg.Model}
 	}
 	return s
@@ -487,7 +397,7 @@ func SaveAIConfig(path string, cfg AIConfig) (err error) {
 	}
 	if i := slices.IndexFunc(settings.Providers, func(p AIProvider) bool { return p.ID == pid }); i >= 0 {
 		p := &settings.Providers[i]
-		p.BaseURL, p.APIKey, p.TimeoutSec = cfg.BaseURL, cfg.APIKey, cfg.TimeoutSec
+		p.BaseURL, p.APIKey, p.TimeoutSec, p.DefaultModel = cfg.BaseURL, cfg.APIKey, cfg.TimeoutSec, firstNonEmpty(cfg.Model, p.DefaultModel)
 		if !strings.EqualFold(strings.TrimSpace(p.Models.BaseURL), cfg.BaseURL) {
 			p.Models = AIModelCache{}
 		}
@@ -542,7 +452,7 @@ func normalizeAISettings(s AISettings) (AISettings, error) {
 		if pIDs[p.ID] {
 			return DefaultAISettings(), fmt.Errorf("模型提供方 ID 重复：%s", p.ID)
 		}
-		pIDs[p.ID], p.Name, p.Kind, p.BaseURL, p.APIKey, p.TimeoutSec = true, strings.TrimSpace(p.Name), firstNonEmpty(p.Kind, AIProviderKindOpenAICompat), strings.TrimSpace(p.BaseURL), strings.TrimSpace(p.APIKey), defaultOrClamp(p.TimeoutSec, defaultAITimeoutSec, 1, maxAITimeoutSec)
+		pIDs[p.ID], p.Name, p.Kind, p.BaseURL, p.APIKey, p.TimeoutSec, p.DefaultModel = true, strings.TrimSpace(p.Name), firstNonEmpty(p.Kind, AIProviderKindOpenAICompat), strings.TrimSpace(p.BaseURL), strings.TrimSpace(p.APIKey), defaultOrClamp(p.TimeoutSec, defaultAITimeoutSec, 1, maxAITimeoutSec), strings.TrimSpace(p.DefaultModel)
 		if p.BaseURL != "" {
 			if n, err := ValidateAIBaseURL(p.BaseURL); err == nil {
 				p.BaseURL = n
@@ -562,34 +472,26 @@ func normalizeAISettings(s AISettings) (AISettings, error) {
 		}
 	}
 	for i := range s.Providers {
-		if p := &s.Providers[i]; len(p.EnabledModels) == 0 {
+		p := &s.Providers[i]
+		if len(p.EnabledModels) == 0 {
 			seen := make(map[string]bool)
 			add := func(pid, mid string) {
 				if mid = strings.TrimSpace(mid); strings.TrimSpace(pid) == p.ID && mid != "" && !seen[mid] {
 					seen[mid], p.EnabledModels = true, append(p.EnabledModels, NormalizeAIEnabledModel(AIEnabledModel{ID: mid}))
 				}
 			}
+			add(p.ID, p.DefaultModel)
 			for _, b := range s.Features {
 				add(b.ProviderID, b.Model)
 			}
-			for _, r := range s.Rules {
-				add(r.ProviderID, r.Model)
+		}
+		if p.DefaultModel == "" {
+			if b := s.Features[AIFeatureTitleSummary]; strings.TrimSpace(b.ProviderID) == p.ID && strings.TrimSpace(b.Model) != "" {
+				p.DefaultModel = strings.TrimSpace(b.Model)
+			} else if len(p.EnabledModels) > 0 {
+				p.DefaultModel = p.EnabledModels[0].ID
 			}
 		}
-	}
-	rIDs, hasDistill := make(map[string]bool), false
-	for i := range s.Rules {
-		r := &s.Rules[i]
-		r.ID = firstNonEmpty(r.ID, NewAIRuleID())
-		if rIDs[r.ID] {
-			return DefaultAISettings(), fmt.Errorf("AI 规则 ID 重复：%s", r.ID)
-		}
-		rIDs[r.ID] = true
-		NormalizeAIRule(r)
-		hasDistill = hasDistill || (r.ID == "r_builtin_distill" && r.Kind == AIRuleKindDistill)
-	}
-	if !hasDistill {
-		s.Rules = append([]AIFeatureRule{DefaultDistillRule()}, s.Rules...)
 	}
 	return s, nil
 }
@@ -627,11 +529,6 @@ func validateAISettings(s AISettings) error {
 					return fmt.Errorf("功能 %s 绑定的提供方 %s 地址无效: %w", fid, p.Name, err)
 				}
 			}
-			for _, r := range s.Rules {
-				if r.Enabled && r.ProviderID == p.ID {
-					return fmt.Errorf("规则 %s 绑定的提供方地址无效: %w", r.Name, err)
-				}
-			}
 		}
 	}
 	for fid, b := range s.Features {
@@ -644,11 +541,6 @@ func validateAISettings(s AISettings) error {
 		}
 		if _, err := ValidateAIBaseURL(p.BaseURL); err != nil {
 			return err
-		}
-	}
-	for _, r := range s.Rules {
-		if err := ValidateAIRule(r); err != nil {
-			return fmt.Errorf("规则 %s 校验失败: %w", r.Name, err)
 		}
 	}
 	return nil
@@ -755,56 +647,6 @@ func looksLikeNonStandardAIIP(host string) bool {
 		}
 	}
 	return true
-}
-func ValidateAIRule(rule AIFeatureRule) error {
-	prompt := strings.TrimSpace(rule.Prompt)
-	if err := checkRules(
-		checkRule{strings.TrimSpace(rule.Name) == "", "规则名称不能为空"},
-		checkRule{rule.Kind != AIRuleKindDistill && rule.Kind != AIRuleKindCustom, "规则类型必须是 distill 或 custom"},
-		checkRule{prompt == "", "作用规则提示词不能为空"},
-		checkRule{utf8.RuneCountInString(prompt) > AIRulePromptMaxRunes, fmt.Sprintf("作用规则提示词不能超过 %d 字", AIRulePromptMaxRunes)},
-		checkRule{rule.Scope.Area != "" && !slices.Contains([]string{AIRuleAreaAll, AIRuleAreaMaterials, AIRuleAreaCollections}, rule.Scope.Area), "规则作用分区不合法：" + rule.Scope.Area},
-		checkRule{rule.Output.Target != AIRuleOutputTargetMeta && rule.Output.Target != AIRuleOutputTargetNoteAppend, "产出位置只支持附加元信息或追加备注，不能写标题"},
-		checkRule{!slices.Contains([]string{AIRuleOutputFormatPlain, AIRuleOutputFormatBullets, AIRuleOutputFormatMarkdown}, rule.Output.Format), "产出样式必须是 plain、bullets 或 markdown"},
-		checkRule{rule.Output.MaxChars < AIRuleOutputMinChars || rule.Output.MaxChars > AIRuleOutputMaxChars, fmt.Sprintf("产出字数上限必须在 %d 到 %d 之间", AIRuleOutputMinChars, AIRuleOutputMaxChars)},
-	); err != nil {
-		return err
-	}
-	return ValidateDeterministicFields(slices.Concat(rule.Scope.Kinds, rule.Scope.Tags, rule.Scope.Platforms))
-}
-func NormalizeAIRule(rule *AIFeatureRule) {
-	rule.Name, rule.ProviderID, rule.Model = strings.TrimSpace(rule.Name), strings.TrimSpace(rule.ProviderID), strings.TrimSpace(rule.Model)
-	if rule.Scope.Area == "" {
-		rule.Scope.Area = AIRuleAreaAll
-	}
-	if rule.Output.MaxChars == 0 {
-		rule.Output.MaxChars = AIRuleOutputDefaultMax
-	}
-}
-func MatchAIRule(rule AIFeatureRule, group model.ItemGroup, libraryRoot string) bool {
-	if root := strings.TrimSpace(rule.Scope.LibraryRoot); root != "" && (strings.TrimSpace(libraryRoot) == "" || filepath.Clean(root) != filepath.Clean(strings.TrimSpace(libraryRoot))) {
-		return false
-	}
-	isCol := model.IsCollectionGroup(group)
-	if (rule.Scope.Area == AIRuleAreaMaterials && isCol) || (rule.Scope.Area == AIRuleAreaCollections && !isCol) || (isCol && !matchAnyString(rule.Scope.Platforms, []string{model.PlatformForGroup(group)}, true)) {
-		return false
-	}
-	var kinds, tags []string
-	for _, m := range group.Members {
-		kinds, tags = append(kinds, string(m.Kind)), append(tags, m.Tags...)
-	}
-	return matchAnyString(rule.Scope.Kinds, kinds, false) && matchAnyString(rule.Scope.Tags, tags, true)
-}
-func matchAnyString(filters, values []string, foldCase bool) bool {
-	if len(filters) == 0 {
-		return true
-	}
-	for _, f := range filters {
-		if f = strings.TrimSpace(f); f != "" && slices.ContainsFunc(values, func(v string) bool { v = strings.TrimSpace(v); return v == f || (foldCase && strings.EqualFold(v, f)) }) {
-			return true
-		}
-	}
-	return false
 }
 func compactDeterministicField(s string) string {
 	return strings.Map(func(r rune) rune {

@@ -12,8 +12,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -36,7 +34,7 @@ type (
 		GetDesktopIntegrationStatus           func() DesktopIntegrationStatusDTO
 		SetOpenAtLogin                        func(bool) (DesktopIntegrationStatusDTO, error)
 	}
-	BackgroundHooks struct{ TriggerOCR, TriggerAISummary, TriggerEmbeddings, BeginAIActionLocal, EndAIActionLocal func() }
+	BackgroundHooks struct{ TriggerOCR, TriggerAISummary, TriggerEmbeddings func() }
 	BridgeHooks     struct {
 		GetBridgeStatus func() BridgeStatusDTO
 		ResolvePairing  func(bool) error
@@ -92,13 +90,6 @@ type (
 		searchCacheKeys                                           []string
 		detailCache                                               map[string]ItemDetailDTO
 		mediaCache                                                *mediaFileCache
-		aiActionMu                                                sync.Mutex
-		aiActionSeq                                               atomic.Int64
-		aiActionCancels                                           map[string]aiActionCancelEntry
-	}
-	aiActionCancelEntry struct {
-		token  int64
-		cancel context.CancelFunc
 	}
 	searchFastKey struct {
 		scope, mountUID, relPath, platform, query, kindGroup, sortBy string
@@ -718,18 +709,6 @@ func (s *Service) TestAIProvider(ctx context.Context, req TestAIProviderRequest)
 func (s *Service) FetchAIModels(ctx context.Context, provider ai.AIProvider) ([]string, error) {
 	return withNetTimeout(s, ctx, 30*time.Second, func(c context.Context) ([]string, error) { return s.store.FetchAIModels(c, provider) })
 }
-func (s *Service) RunAIRuleTrial(ctx context.Context, req AIRuleTrialRequest) (ai.AIRuleTrialResult, error) {
-	job, err := callStore(s, ctx, func(st *core.LibraryStore) (ai.AIRuleTrialJob, error) {
-		return st.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: req.Rule, ItemID: strings.TrimSpace(req.ItemID)})
-	})
-	if err != nil {
-		return ai.AIRuleTrialResult{}, err
-	}
-	return withNetTimeout(s, ctx, 60*time.Second, func(c context.Context) (ai.AIRuleTrialResult, error) { return s.store.RunAIRuleTrial(c, job) })
-}
-func (s *Service) ApplyAIRuleTrial(ctx context.Context, result ai.AIRuleTrialResult) error {
-	return s.mutateStore(ctx, "ai:rule_apply", func(st *core.LibraryStore) error { return st.ApplyAIRuleTrial(result) })
-}
 func (s *Service) StartAISummaryBackfill(ctx context.Context) (BatchResultDTO, error) {
 	return mutateStoreVal(s, ctx, "ai:backfill", func(st *core.LibraryStore) (BatchResultDTO, error) {
 		prog, err := st.StartAISummaryBackfill()
@@ -740,19 +719,6 @@ func (s *Service) StartAISummaryBackfill(ctx context.Context) (BatchResultDTO, e
 		return BatchResultDTO{Affected: prog.Total, Updated: prog.Total, Message: fmt.Sprintf("已排队 %d 组收藏等待生成 AI 标题与概要", prog.Total)}, nil
 	})
 }
-func (s *Service) GetRediscover(ctx context.Context, limit int) ([]ItemGroupDTO, error) {
-	return callStore(s, ctx, func(st *core.LibraryStore) ([]ItemGroupDTO, error) {
-		items := st.RediscoverItems(time.Now(), limit)
-		kept := make([]model.AssetItem, 0, len(items))
-		for _, it := range items {
-			when(!st.IsCollectionBoundItem(it), func() { kept = append(kept, it) })
-		}
-		return nonNilSlice(s.buildGroupsForItems(st, kept)), nil
-	})
-}
-func (s *Service) DismissRediscover(ctx context.Context, itemID string) error {
-	return s.mutateStore(ctx, "triage:rediscover_dismiss", func(st *core.LibraryStore) error { return st.DismissRediscover(strings.TrimSpace(itemID), time.Now()) })
-}
 func (s *Service) GetAIProviderPresets(ctx context.Context) ([]AIProviderPresetDTO, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -761,107 +727,12 @@ func (s *Service) GetAIProviderPresets(ctx context.Context) ([]AIProviderPresetD
 		return AIProviderPresetDTO{ID: p.ID, Name: p.Name, Kind: p.Kind, BaseURL: p.BaseURL, Description: p.Description, RequiresAPIKey: p.RequiresAPIKey}
 	}), nil
 }
-func (s *Service) registerAIActionCancel(requestID string, cancel context.CancelFunc) (string, func()) {
-	token := s.aiActionSeq.Add(1)
-	key := nonEmpty(strings.TrimSpace(requestID), fmt.Sprintf("auto-%d", token))
-	s.aiActionMu.Lock()
-	when(s.aiActionCancels == nil, func() { s.aiActionCancels = make(map[string]aiActionCancelEntry) })
-	prev := s.aiActionCancels[key]
-	s.aiActionCancels[key] = aiActionCancelEntry{token: token, cancel: cancel}
-	s.aiActionMu.Unlock()
-	callIf(prev.cancel)
-	return key, func() {
-		s.aiActionMu.Lock()
-		when(s.aiActionCancels[key].token == token, func() { delete(s.aiActionCancels, key) })
-		s.aiActionMu.Unlock()
-	}
-}
-func (s *Service) CancelAIAction(_ context.Context, requestID string) error {
-	if s == nil {
-		return nil
-	}
-	key, toCancel := strings.TrimSpace(requestID), []context.CancelFunc(nil)
-	s.aiActionMu.Lock()
-	for k, entry := range s.aiActionCancels {
-		if key == "" || k == key {
-			when(entry.cancel != nil, func() { toCancel = append(toCancel, entry.cancel) })
-			delete(s.aiActionCancels, k)
-		}
-	}
-	s.aiActionMu.Unlock()
-	for _, fn := range toCancel {
-		fn()
-	}
-	return nil
-}
-func (s *Service) RunAIAction(ctx context.Context, req RunAIActionRequest) (RunAIActionResponse, error) {
-	action, itemID := strings.TrimSpace(req.Action), strings.TrimSpace(req.ItemID)
-	if !ai.IsAIActionFeature(action) {
-		return RunAIActionResponse{}, fmt.Errorf("未知的基础 AI 动作：%s（只支持 summarize、translate、key_points）", action)
-	}
-	if itemID == "" {
-		return RunAIActionResponse{}, fmt.Errorf("执行 AI 动作缺少 itemId")
-	}
-	actionCtx, actionCancel := context.WithCancel(ctx)
-	defer actionCancel()
-	_, unregister := s.registerAIActionCancel(req.RequestID, actionCancel)
-	defer unregister()
-	type prepared struct {
-		input core.AIActionInput
-		cfg   ai.AIConfig
-	}
-	snap, err := callStore(s, actionCtx, func(st *core.LibraryStore) (prepared, error) {
-		input, err := st.PrepareAIActionInput(itemID, req.Selection)
-		if err != nil {
-			return prepared{}, err
-		}
-		cfg, err := st.AIActionConfig(action)
-		return prepared{input, cfg}, err
-	})
-	if err != nil {
-		return RunAIActionResponse{}, err
-	}
-	if strings.TrimSpace(snap.input.Text) == "" {
-		return RunAIActionResponse{}, fmt.Errorf("该条目没有可处理的文本：标题、正文、OCR 与备注都为空，无法执行 AI 动作")
-	}
-	if ai.IsLoopbackBaseURL(snap.cfg.BaseURL) && s.bg.BeginAIActionLocal != nil {
-		s.bg.BeginAIActionLocal()
-		if s.bg.EndAIActionLocal != nil {
-			defer s.bg.EndAIActionLocal()
-		}
-	}
-	res, err := withNetTimeout(s, actionCtx, 120*time.Second, func(c context.Context) (ai.AIActionResult, error) {
-		return s.store.RunAIActionWithConfig(c, snap.cfg, action, snap.input.Text, strings.TrimSpace(req.TargetLang))
-	})
-	if err != nil {
-		return RunAIActionResponse{}, err
-	}
-	return RunAIActionResponse{Output: res.Output, Model: res.Model, Action: res.Action, CurrentNote: snap.input.CurrentNote}, nil
-}
 func (s *Service) reloadDetail(st *core.LibraryStore, id, msg string, useFind bool) (ItemDetailDTO, error) {
 	item, ok := pick(useFind, findItem, func(st *core.LibraryStore, k string) (model.AssetItem, bool) { return st.ItemByID(k) })(st, id)
 	if !ok {
 		return ItemDetailDTO{}, fmt.Errorf("%s: %s", msg, id)
 	}
 	return s.buildDetail(st, item)
-}
-func (s *Service) ApplyAIActionNote(ctx context.Context, req ApplyAIActionNoteRequest) (ItemDetailDTO, error) {
-	return mutateStoreVal(s, ctx, "ai:action_note", func(st *core.LibraryStore) (ItemDetailDTO, error) {
-		id := strings.TrimSpace(req.ItemID)
-		if err := st.ApplyAIActionNote(id, req.Content, req.ExpectedNote); err != nil {
-			return ItemDetailDTO{}, err
-		}
-		return s.reloadDetail(st, id, "备注已写入，但条目索引刷新失败", true)
-	})
-}
-func (s *Service) SaveAIActionMarkdown(ctx context.Context, req SaveAIActionMarkdownRequest) (ItemDetailDTO, error) {
-	return mutateStoreVal(s, ctx, "ai:action_markdown", func(st *core.LibraryStore) (ItemDetailDTO, error) {
-		created, err := st.SaveAIActionMarkdown(strings.TrimSpace(req.ItemID), strings.TrimSpace(req.Title), req.Content, strings.TrimSpace(req.TargetMountUID))
-		if err != nil {
-			return ItemDetailDTO{}, err
-		}
-		return s.reloadDetail(st, created.ID, "派生 Markdown 已创建，但条目索引刷新失败", false)
-	})
 }
 func (s *Service) triggerEmbeddingsNow() { callIf(s.bg.TriggerEmbeddings) }
 func (s *Service) GetSimilarItems(ctx context.Context, req SimilarItemsRequest) ([]ItemGroupDTO, error) {

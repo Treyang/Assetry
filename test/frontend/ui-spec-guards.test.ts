@@ -149,14 +149,14 @@ test('规范 10：Toast 顶栏下方居中、浅色毛玻璃细条、关闭叉�
   assert.ok(!/Rotate/.test(overlay), '原生覆盖层 Toast 关闭叉号不得旋转')
 })
 
-test('规范 12：缩放无 rAF 滞后、大原图禁作卡片缩略图回退、AI 操作支持真实后端取消', () => {
+test('规范 12：缩放无 rAF 滞后、大原图禁作卡片缩略图回退、保留极简收藏摘要队列', () => {
   for (const rel of ['components/GalleryView.vue', 'components/CollectionsFeed.vue']) {
     assert.ok(!read(rel).includes('resizeFrame = requestAnimationFrame('), `${rel} 缩放不得套 rAF 延迟更新`)
   }
   assert.ok(read('components/GalleryView.vue').includes('cardThumbnailUrl('), '画廊卡片应走缩略图策略')
   const format = read('utils/format.ts')
   assert.match(format, /SMALL_ORIGINAL_FALLBACK_MAX_BYTES = 256 \* 1024/, '仅 <=256 KiB 小图允许回退原图')
-  assert.ok(read('api/client.ts').includes("callVoid('CancelAIAction'"), 'AI 操作应支持真实后端取消')
+  assert.ok(read('api/client.ts').includes("StartAISummaryBackfill"), '收藏夹自动标题与概要队列入口应保留')
 })
 
 test('规范 13：外框去重描边、插件页贴实不遮挡悬浮标签、插件排版与主界面单一真源同步', () => {

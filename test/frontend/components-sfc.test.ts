@@ -671,3 +671,25 @@ test('SidebarNav 与 TagAndRuleDialogs：标签折叠与智能规则组双页/�
     assert.match(editHtml, /class="[^"]*\bis-not\b[^"]*"/)
   })
 })
+
+test('SettingsModal 模型设置区：SSR 渲染仅含极简单连接、收藏自动摘要与语义搜索，无规则试跑与模型池', async () => {
+  await renderWithMinimalDom(async () => {
+    const SettingsModal = await loadSSRComponent('components/SettingsModal.vue')
+    const html = await renderToString(vue.createSSRApp(SettingsModal, {
+      open: true,
+      initialSection: 'models',
+      mounts: [],
+      hubDataDir: '/tmp/assetry',
+      libraryReadOnly: false,
+    }))
+    assert.match(html, />模型</)
+    assert.match(html, />模型连接</)
+    assert.match(html, /Base URL/)
+    assert.match(html, /API Key/)
+    assert.match(html, /默认模型/)
+    assert.match(html, /收藏夹自动标题与概要/)
+    assert.match(html, /外部文本嵌入模型（留空使用 Apple 端侧）/)
+    assert.match(html, /保存模型设置/)
+    assert.doesNotMatch(html, /模型与规则|启用模型池|自定义 AI 规则|抓取并试跑|添加提供方|功能绑定/)
+  })
+})

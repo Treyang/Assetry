@@ -18,10 +18,10 @@ func TestAISettingsV1MigrationBackupAndCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings, err := LoadAISettings(path)
-	if err != nil || len(settings.Providers) != 1 || len(settings.Rules) != 1 {
+	if err != nil || len(settings.Providers) != 1 {
 		t.Fatalf("v1 内存迁移失败: %+v err=%v", settings, err)
 	}
-	if settings.Providers[0].Name != "默认接口" || settings.Features[AIFeatureTitleSummary].Model != "old-model" || settings.Providers[0].TimeoutSec != 9 {
+	if settings.Providers[0].Name != "默认接口" || settings.Providers[0].DefaultModel != "old-model" || settings.Features[AIFeatureTitleSummary].Model != "old-model" || settings.Providers[0].TimeoutSec != 9 {
 		t.Fatalf("v1 字段迁移不符: %+v", settings)
 	}
 	raw, _ := os.ReadFile(path)
@@ -29,7 +29,6 @@ func TestAISettingsV1MigrationBackupAndCompatibility(t *testing.T) {
 		t.Fatal("读取 v1 不应改写磁盘")
 	}
 	settings.Providers = append(settings.Providers, AIProvider{ID: "p_other", Name: "其他", BaseURL: "https://other.example.com/v1", TimeoutSec: 20})
-	settings.Rules = append(settings.Rules, AIFeatureRule{ID: "r_custom", Name: "自定义", Kind: AIRuleKindCustom, Prompt: "提炼", Scope: AIRuleScope{Area: AIRuleAreaAll}, Output: AIRuleOutput{Target: AIRuleOutputTargetMeta, Format: AIRuleOutputFormatPlain, MaxChars: 600}})
 	if err := SaveAISettings(path, settings); err != nil {
 		t.Fatalf("保存 v2 失败: %v", err)
 	}
@@ -50,7 +49,7 @@ func TestAISettingsV1MigrationBackupAndCompatibility(t *testing.T) {
 		t.Fatalf("旧接口保存 v2 失败: %v", err)
 	}
 	after, err := LoadAISettings(path)
-	if err != nil || len(after.Providers) != 2 || len(after.Rules) != 2 || after.Features[AIFeatureTitleSummary].Model != "new-model" {
+	if err != nil || len(after.Providers) != 2 || after.Features[AIFeatureTitleSummary].Model != "new-model" {
 		t.Fatalf("旧接口保存不得丢失其他配置: %+v err=%v", after, err)
 	}
 }
@@ -94,13 +93,12 @@ func TestAISettingsNormalizationAndDuplicateIDs(t *testing.T) {
 	settings := DefaultAISettings()
 	delete(settings.Features, AIFeatureTitleSummary)
 	settings.Providers = []AIProvider{{ID: "p_one", BaseURL: "https://api.example.com/v1/", TimeoutSec: 999}}
-	settings.Rules = nil
 	settings.Providers[0].Kind = ""
 	normalized, err := normalizeAISettings(settings)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if normalized.Providers[0].TimeoutSec != 120 || normalized.Providers[0].Kind != AIProviderKindOpenAICompat || normalized.Rules[0].ID != "r_builtin_distill" {
+	if normalized.Providers[0].TimeoutSec != 120 || normalized.Providers[0].Kind != AIProviderKindOpenAICompat {
 		t.Fatalf("规范化失败: %+v", normalized)
 	}
 	if _, ok := normalized.Features[AIFeatureTitleSummary]; !ok {
@@ -109,11 +107,6 @@ func TestAISettingsNormalizationAndDuplicateIDs(t *testing.T) {
 	settings.Providers = append(settings.Providers, settings.Providers[0])
 	if _, err := normalizeAISettings(settings); err == nil || !strings.Contains(err.Error(), "ID 重复") {
 		t.Fatalf("重复提供方 ID 应报错: %v", err)
-	}
-	settings.Providers = settings.Providers[:1]
-	settings.Rules = []AIFeatureRule{{ID: "same"}, {ID: "same"}}
-	if _, err := normalizeAISettings(settings); err == nil || !strings.Contains(err.Error(), "ID 重复") {
-		t.Fatalf("重复规则 ID 应报错: %v", err)
 	}
 }
 
@@ -302,5 +295,108 @@ func TestMaskAPIKey(t *testing.T) {
 	}
 	if strings.Contains(masked, "try-test-key-0000") {
 		t.Fatalf("掩码不得回显密钥尾部: %q", masked)
+	}
+}
+
+func TestAIProviderPresets(t *testing.T) {
+	presets := AIProviderPresets()
+	if len(presets) != 3 {
+		t.Fatalf("应有 3 套预设, got %d", len(presets))
+	}
+	byID := map[string]AIProviderPreset{}
+	for _, p := range presets {
+		byID[p.ID] = p
+		if p.BaseURL != "" {
+			if _, err := ValidateAIBaseURL(p.BaseURL); err != nil {
+				t.Fatalf("预设 %s 的地址应通过安全校验: %v", p.ID, err)
+			}
+		}
+	}
+	if byID["ollama"].BaseURL != "http://127.0.0.1:11434/v1" || byID["ollama"].RequiresAPIKey {
+		t.Fatalf("ollama 预设不符: %+v", byID["ollama"])
+	}
+	if byID["lm_studio"].BaseURL != "http://127.0.0.1:1234/v1" || byID["lm_studio"].RequiresAPIKey {
+		t.Fatalf("lm_studio 预设不符: %+v", byID["lm_studio"])
+	}
+	if _, ok := byID["openai_compat"]; !ok {
+		t.Fatalf("缺自定义 OpenAI 兼容预设: %+v", presets)
+	}
+	if !IsLoopbackBaseURL("http://127.0.0.1:11434/v1") || !IsLoopbackBaseURL("http://localhost:1234/v1") {
+		t.Fatal("环回地址应判定为本机")
+	}
+	if IsLoopbackBaseURL("https://api.openai.com/v1") || IsLoopbackBaseURL("::bad") {
+		t.Fatal("公网/非法地址不应判定为本机环回")
+	}
+}
+
+func TestStripThinkTags(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"<think>想一想</think>最终答案", "最终答案"},
+		{"<THINK>推理</THINK>正文", "正文"},
+		{"前言<think>推理</think>后文", "前言后文"},
+		{"<think>第一段</think>中间<think>第二段</think>尾巴", "中间尾巴"},
+		{"<think>没写完的思考\n全部丢弃", ""},
+		{"</think>截断开头的残余", "截断开头的残余"},
+		{"没有思考标签的普通正文", "没有思考标签的普通正文"},
+		{"  <think>\n多行\n推理\n</think>\n\n真正正文  ", "真正正文"},
+		{"正文<think>未闭合", "正文"},
+	}
+	for _, tc := range cases {
+		if got := StripThinkTags(tc.in); got != tc.want {
+			t.Fatalf("StripThinkTags(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestResolveDefaultChatConfigAndLegacyV2Compat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ai-config.json")
+	legacyV2 := `{"version":2,"providers":[{"id":"p1","name":"旧接口","base_url":"https://api.example.com/v1","api_key":"` + testAIAPIKey + `","timeout_sec":25,"enabled_models":[{"id":"deepseek-chat"}]}],"features":{"title_summary":{"enabled":true,"provider_id":"p1","model":"deepseek-chat"},"summarize":{"enabled":true,"provider_id":"p1","model":"old-sum"}},"rules":[{"id":"r_legacy","name":"旧规则","kind":"custom","prompt":"旧提示"}]}`
+	if err := os.WriteFile(path, []byte(legacyV2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadAISettings(path)
+	if err != nil {
+		t.Fatalf("含历史 rules/summarize 的 v2 配置必须兼容读取: %v", err)
+	}
+	if len(loaded.Providers) != 1 || loaded.Providers[0].APIKey != testAIAPIKey || loaded.Providers[0].DefaultModel != "deepseek-chat" {
+		t.Fatalf("兼容读取不得丢失密钥与默认模型: %+v", loaded.Providers)
+	}
+	cfg, err := loaded.ResolveDefaultChatConfig()
+	if err != nil || cfg.Model != "deepseek-chat" || cfg.APIKey != testAIAPIKey || !cfg.Enabled {
+		t.Fatalf("ResolveDefaultChatConfig 不符: cfg=%+v err=%v", cfg, err)
+	}
+	loaded.Features = map[string]AIFeatureBinding{}
+	cfg, err = loaded.ResolveDefaultChatConfig()
+	if err != nil || cfg.Model != "deepseek-chat" {
+		t.Fatalf("无 title_summary 绑定时应回落 DefaultModel: cfg=%+v err=%v", cfg, err)
+	}
+	if _, err := (AISettings{}).ResolveDefaultChatConfig(); err == nil {
+		t.Fatal("完全未配置时应明确报错")
+	}
+}
+
+func TestValidateDeterministicGuards(t *testing.T) {
+	forbidden := []string{"ai_summary", "ai_title_status", "ocr_status", "blurhash", "dominant_colors", "embedding", "caption", "transcript", "items.ai_summary", "AI_SUMMARY"}
+	for _, f := range forbidden {
+		if !IsDeterministicFieldForbidden(f) {
+			t.Fatalf("%s 应被判定为禁止字段", f)
+		}
+		if err := ValidateDeterministicFields([]string{f}); err == nil {
+			t.Fatalf("%s 应被拒绝", f)
+		}
+	}
+	for _, ok := range []string{"title", "tag", "kind", "created_at", "ai", "color"} {
+		if IsDeterministicFieldForbidden(ok) {
+			t.Fatalf("%s 不应被误伤", ok)
+		}
+	}
+	if err := ValidateDeterministicFilter("标题包含周报 且 blurhash 为空"); err == nil {
+		t.Fatal("表达式内引用 blurhash 应拒绝")
+	}
+	if err := ValidateDeterministicFilter("sql like '%ai_summary%'"); err == nil {
+		t.Fatal("表达式内引用 ai_summary 应拒绝")
+	}
+	if err := ValidateDeterministicFilter("周报 标题 标签"); err != nil {
+		t.Fatalf("普通关键词不应误伤: %v", err)
 	}
 }

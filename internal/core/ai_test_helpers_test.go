@@ -56,14 +56,3 @@ func (h *aiChatTestServer) config() ai.AIConfig {
 		TimeoutSec: 5,
 	}
 }
-
-func validTestRule() ai.AIFeatureRule {
-	return ai.AIFeatureRule{
-		ID:     "r_test",
-		Name:   "测试规则",
-		Kind:   ai.AIRuleKindCustom,
-		Prompt: "提炼核心事实",
-		Scope:  ai.AIRuleScope{Area: ai.AIRuleAreaAll},
-		Output: ai.AIRuleOutput{Target: ai.AIRuleOutputTargetMeta, Format: ai.AIRuleOutputFormatPlain, MaxChars: 600},
-	}
-}

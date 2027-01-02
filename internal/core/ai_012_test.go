@@ -140,8 +140,7 @@ func Test012EnabledModelsPoolCompatAndResolution(t *testing.T) {
 
 // Test012SummaryQueuePersistenceFTSAndLockedSummaryOnly 覆盖：
 //  1. 完整队列把标题、ai_summary 概要正文写库并同步 FTS5（搜概要关键词可命中）；
-//  2. 手改标题锁定后，显式点击重新生成（EnqueueGroupAISummary）只更新 ai_summary，绝不覆盖手改标题；
-//  3. 规则试跑写入 meta 后立即可从 AssetItem.AIOutputs 读到且支持删除。
+//  2. 手改标题锁定后，显式点击重新生成（EnqueueGroupAISummary）只更新 ai_summary，绝不覆盖手改标题。
 func Test012SummaryQueuePersistenceFTSAndLockedSummaryOnly(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -211,33 +210,5 @@ func Test012SummaryQueuePersistenceFTSAndLockedSummaryOnly(t *testing.T) {
 	afterLocked := s4FindItem(t, store, item.ID)
 	if afterLocked.Title != "秋老师手改的锁定标题" || afterLocked.AISummary != "更新后的第二版完整概要" {
 		t.Fatalf("SummaryOnly 必须保住手改标题并更新概要: title=%q summary=%q", afterLocked.Title, afterLocked.AISummary)
-	}
-
-	// 规则产出写入 meta 后立即同步到 AssetItem.AIOutputs 并支持删除
-	rule := validTestRule()
-	rule.ProviderID = "p_srv"
-	rule.Model = "demo-pro"
-	rule.Output.Target = ai.AIRuleOutputTargetMeta
-	store.SetAIClient(&recordingRuleChatClient{output: "蒸馏产出：三条关键方法论"})
-	tJob, err := store.PrepareAIRuleTrial(ai.AIRuleTrialInput{Rule: rule, ItemID: item.ID})
-	if err != nil {
-		t.Fatalf("准备试跑失败: %v", err)
-	}
-	tRes, err := store.RunAIRuleTrial(context.Background(), tJob)
-	if err != nil {
-		t.Fatalf("执行试跑失败: %v", err)
-	}
-	if err := store.ApplyAIRuleTrial(tRes); err != nil {
-		t.Fatalf("写入规则产出失败: %v", err)
-	}
-	withOut := s4FindItem(t, store, item.ID)
-	if len(withOut.AIOutputs) != 1 || withOut.AIOutputs[0].Text != "蒸馏产出：三条关键方法论" {
-		t.Fatalf("规则产出写入后应立即可从 AssetItem.AIOutputs 读取: %+v", withOut.AIOutputs)
-	}
-	if err := store.DeleteRuleOutputForGroup(item.ID, rule.ID); err != nil {
-		t.Fatalf("删除规则产出失败: %v", err)
-	}
-	if afterDel := s4FindItem(t, store, item.ID); len(afterDel.AIOutputs) != 0 {
-		t.Fatalf("删除后 AIOutputs 应清空: %+v", afterDel.AIOutputs)
 	}
 }

@@ -25,7 +25,6 @@ const (
 
 var (
 	queueNotifyCoalesceInterval = 600 * time.Millisecond
-	aiInteractiveCooldown       = 1500 * time.Millisecond
 	queueNotifyEmitHook         func(a *AppController, reason string, invalidateNotch bool)
 )
 
@@ -285,43 +284,9 @@ func (a *AppController) pumpThumb() {
 		},
 	})
 }
-func (a *AppController) beginInteractiveAILocal() {
-	a.aiInteractiveLocal.Add(1)
-	a.aiInteractiveCooldownUntil.Store(0)
-	withLock(&a.aiInteractiveCooldownMu, func() {
-		when(a.aiInteractiveCooldownTimer != nil, func() { a.aiInteractiveCooldownTimer.Stop(); a.aiInteractiveCooldownTimer = nil })
-	})
-}
-func (a *AppController) interactiveAILocalActive() bool { return a.aiInteractiveLocal.Load() > 0 }
-func (a *AppController) interactiveAICooldownActive() bool {
-	until := a.aiInteractiveCooldownUntil.Load()
-	return until > 0 && time.Now().UnixNano() < until
-}
-func (a *AppController) endInteractiveAILocal() {
-	if a.aiInteractiveLocal.Add(-1) > 0 {
-		return
-	}
-	a.aiInteractiveLocal.Store(0)
-	cooldown := aiInteractiveCooldown
-	if cooldown <= 0 {
-		a.aiInteractiveCooldownUntil.Store(0)
-		a.runOnMainSafe(a.aiSummaryDispatch, a.pumpAISummary)
-		return
-	}
-	deadline := time.Now().Add(cooldown).UnixNano()
-	a.aiInteractiveCooldownUntil.Store(deadline)
-	withLock(&a.aiInteractiveCooldownMu, func() {
-		when(a.aiInteractiveCooldownTimer != nil, func() { a.aiInteractiveCooldownTimer.Stop() })
-		a.aiInteractiveCooldownTimer = time.AfterFunc(cooldown, func() {
-			withLock(&a.aiInteractiveCooldownMu, func() { a.aiInteractiveCooldownTimer = nil })
-			when(a.aiInteractiveCooldownUntil.Load() == deadline, func() { a.aiInteractiveCooldownUntil.Store(0) })
-			a.runOnMainSafe(a.aiSummaryDispatch, a.pumpAISummary)
-		})
-	})
-}
 func (a *AppController) pumpAISummary() {
 	q := a.aiSummaryQueue()
-	if a.aiInteractiveLocal.Load() > 0 || a.interactiveAICooldownActive() || !a.canPumpQueue(a.aiSummaryDispatch) || q == nil || !a.paceAllowsPump() {
+	if !a.canPumpQueue(a.aiSummaryDispatch) || q == nil || !a.paceAllowsPump() {
 		return
 	}
 	pumpAsyncQueue(a, asyncQueueSpec[core.AISummaryJob, func() error]{

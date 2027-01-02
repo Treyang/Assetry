@@ -931,7 +931,7 @@ func (s *LibraryStore) AIMergeDuplicateNotes(ctx context.Context, keepID string,
 	plan, err := s.PreviewDuplicateMerge(keepID, removeIDs)
 	check(err)
 	guardf(trim(plan.MergedNote) == "", "这组副本没有可整理的备注内容")
-	cfg, err := s.AIActionConfig(ai.AIFeatureSummarize)
+	cfg, err := s.DefaultChatAIConfig()
 	checkf(err, "尚未配置可用的 AI 模型，AI 整理已跳过（离线增量合并仍可用）")
 	checkf(validateAIConfigForUse(cfg), "AI 模型不可用")
 	completer, ok := s.aiClientOrDefault().(ai.AIChatCompleter)
