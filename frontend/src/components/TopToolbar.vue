@@ -257,7 +257,7 @@ html[data-motion-paused='true'] .vo-colors button, html[data-motion-paused='true
 .kind-accordion-body { display: grid; grid-template-rows: 1fr; border-top: var(--ds-border-width) solid var(--ds-border-subtle); }
 .kind-accordion-inner { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 2px; padding: var(--ds-space-xs); }
 .kind-option { width: 100%; height: 26px; padding: 0 var(--ds-space-sm); border-radius: var(--ds-radius-md); display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-xs); font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-regular); line-height: 1; color: var(--ds-foreground-secondary); text-align: left; white-space: nowrap; transition: background-color var(--ds-duration-fast) var(--ds-easing-standard), color var(--ds-duration-fast) var(--ds-easing-standard); }
-.kind-option:hover, .kind-option:focus-visible { background: var(--ds-surface-primary); color: var(--ds-foreground-primary); outline: none; }
+.kind-option:hover, .kind-option:focus-visible { background: var(--ds-surface-primary); color: var(--ds-foreground-primary); outline-offset: var(--ds-focus-inset); }
 .kind-option.is-active { background: var(--ds-surface-secondary); color: var(--ds-foreground-primary); font-weight: var(--ds-weight-medium); }
 .kind-check { color: var(--ds-accent); flex-shrink: 0; }
 .kind-drawer-enter-active { transition: box-shadow 260ms var(--ds-easing-standard), border-color 220ms var(--ds-easing-standard); }

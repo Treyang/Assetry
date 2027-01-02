@@ -71,7 +71,7 @@ const isActive = computed(() => props.activeMountUid === props.mountUid && props
 .nav-row { --sidebar-fill: transparent; position: relative; isolation: isolate; width: 100%; min-height: var(--ds-size-sm); padding: 0 var(--ds-space-sm); border-radius: var(--ds-radius-md); display: flex; align-items: center; justify-content: flex-start; gap: var(--ds-space-sm); text-align: left; color: var(--ds-foreground-secondary); transition: color var(--ds-duration-fast) var(--ds-easing-standard), transform var(--ds-duration-release) var(--ds-easing-spring-ui); }
 .nav-row::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--sidebar-fill); transition: background-color var(--ds-duration-fast) var(--ds-easing-standard); }
 .nav-row:hover { --sidebar-fill: var(--ds-surface-primary); color: var(--ds-foreground-primary); }
-.nav-row.is-active { --sidebar-fill: var(--ds-surface-secondary); color: var(--ds-foreground-primary); font-weight: var(--ds-weight-medium); }
+.nav-row.is-active { --sidebar-fill: var(--ds-nav-selected); color: var(--ds-foreground-primary); font-weight: var(--ds-weight-medium); }
 .nav-row > :deep(.icon-svg) { color: var(--ds-foreground-tertiary); }
 .nav-row.is-active > :deep(.icon-svg) { color: var(--ds-foreground-primary); }
 .sub-row { min-width: 0; overflow: hidden; }
@@ -79,5 +79,6 @@ const isActive = computed(() => props.activeMountUid === props.mountUid && props
 .row-count { flex: none; min-width: 20px; margin-left: auto; padding-left: var(--ds-space-xs); text-align: right; font-size: var(--ds-text-mini); font-weight: var(--ds-weight-regular); font-variant-numeric: tabular-nums; color: var(--ds-foreground-tertiary); }
 .sub-row:not(:hover, .is-active) { color: var(--directory-child); }
 .sub-row.is-third:not(:hover, .is-active) { color: var(--directory-leaf); }
+.sub-row.is-active .row-count { color: var(--ds-foreground-primary); }
 .sub-row.is-active { font-weight: var(--ds-weight-semibold); }
 </style>

@@ -316,3 +316,28 @@ test('macOS 红绿灯与顶栏图标 24px 圆心严格对齐、顶栏可拖拽�
   assert.match(sidebar, /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.unorg-hang \{ animation: none; \}/, '未整理挂线动效须尊重 prefers-reduced-motion')
   assert.match(sidebar, /html\[data-motion-paused='true'\] \.unorg-hang \{ animation: none; \}/, '未整理挂线动效须尊重 data-motion-paused')
 })
+
+test('独立栏区分固定和选中，深色槽保留内收焦点，图标投影位于遮罩外', () => {
+  const rail = read('components/PrimaryRail.vue')
+  assert.match(rail, /\.extension-tray\.expanded \{[^}]*var\(--ds-rail-tray\)[^}]*inset 0 1px/)
+  assert.match(rail, /\.expanded > \.rail-btn\[aria-pressed=true\] \{[^}]*inset/)
+  assert.match(rail, /\.expanded \.extension-list \.rail-btn\[aria-pressed=true\] \{[^}]*linear-gradient\([^}]*var\(--ds-rail-highlight\)/)
+  assert.match(rail, /\.expanded \.rail-btn \{[^}]*outline-offset: -2px/)
+  assert.match(rail, /\.page-icon \{ filter: var\(--ds-rail-icon\)/)
+  assert.match(rail, /\.page-icon > span \{[^}]*mask-size: contain/)
+  assert.match(rail, /@media \(prefers-reduced-motion: no-preference\) \{[^@]*html:not\(\[data-motion-paused='true'\]\) \.extension-list \{ transition: max-height/)
+})
+
+test('导航选中、类型菜单焦点和媒体角标在明暗外观下保持可辨', () => {
+  for (const component of ['SidebarNav', 'SidebarTreeBranch', 'SettingsModal']) {
+    assert.match(read('components/' + component + '.vue'), /\.is-active \{[^}]*var\(--ds-nav-selected\)/)
+  }
+  assert.doesNotMatch(read('components/SidebarNav.vue'), /\.mount-row\.is-offline \{[^}]*opacity:/)
+  assert.doesNotMatch(read('components/TopToolbar.vue'), /\.kind-option:focus-visible \{[^}]*outline: none/)
+  const common = read('styles/ds/components.css')
+  assert.match(common, /\.badge\.is-format, \.post-format, \.media-time:not\(:empty\) \{[^}]*var\(--ds-media-background\)/)
+  const opacity = Number(read('styles/ds/colors.css').match(/--ds-media-background:oklch\(0% 0 0\/(\.\d+)\)/)?.[1])
+  // 白色缩略图是白字角标的最低对比场景。
+  const luminance = ((1 - opacity + 0.055) / 1.055) ** 2.4
+  assert.ok(1.05 / (luminance + 0.05) >= 4.5)
+})
