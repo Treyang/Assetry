@@ -27,9 +27,9 @@ main.go[EG8T]: F:assetry 桌面与无头主入口，路由健康自检、截屏�
 selftest_trash.go[TQ5T]: F:仅在 assetry_selftest 构建标签下编译的测试专用入口，验证 mygo 主循环真实移入系统废纸篓 | R:code:cmd/assetry/main.go, code:internal/core/libfs/trash.go | A:-trash-selftest | S:必须显式设置 ASSETRY_TRASH_SELFTEST=1 才允许真实写入系统废纸篓，由 verify.sh 守卫确保默认构建不含该文件
 
 ===/<repository>/docs/===
-architecture.md[SG9L]: F:定义 AsseTry 模块图、本地库 V1-V7 契约、挂线主窗、检索、去重、资产树、作品复用及 036 P0-A 减负后的极简模型设置与 MCP 边界 | R:code:internal/core/work.go,code:internal/facade/discovery.go,code:internal/ui/preferences.go,code:frontend/src/App.vue,code:docs/specs/036-slim-cleanup-and-mcp-intake.md | A:- | S:唯一写库在主线程，媒体直读无锁快照；V1-V6冻结且升级前留不可轮转备份；036 P0-A已移除AI三动作/规则试跑/分诊重温并收敛模型设置，冻结V6 item_triage DDL不变；MCP首版收敛为5 L0检索+1待确认提案并附visual_caption，第三方插件生态冻结。
+architecture.md[SG9L]: F:定义 AsseTry 模块图、本地库 V1-V7 契约、挂线主窗、检索、去重、资产树、作品复用、极简多协议模型设置与 MCP 边界 | R:code:internal/core/work.go,code:internal/facade/discovery.go,code:internal/ui/preferences.go,code:frontend/src/App.vue,code:docs/specs/036-slim-cleanup-and-mcp-intake.md | A:- | S:唯一写库在主线程，媒体直读无锁快照；V1-V6冻结且升级前留不可轮转备份；036 P0-A已移除AI三动作/规则试跑/分诊重温并收敛为自动识别OpenAI/Anthropic/Ollama的单连接与抽屉选模，冻结V6 item_triage DDL不变；MCP首版为5只读检索+1待确认提案并附visual_caption，第三方插件生态冻结。
 prd.md[SB6T]: F:定义 AsseTry 本地多模态资产底座与外部 Agent 共享记忆层定位、核心能力清单、不做护栏与验收基准 | R:code:docs/vision-and-architecture.md,code:docs/architecture.md,code:docs/specs/036-slim-cleanup-and-mcp-intake.md | A:- | S:日常零必填先收原始资料，仅人工确认精选入树；不做自研Agent Loop/多角色Bot、第三方插件生态、手工自由关系图与AI规则试跑。
-progress.md[SG6S]: F:记录各模块交付状态、028-035 与 T01-T04 合入现状、036 P0-A 完成与 P0-B 待办队列及真机待验缺口 | R:code:docs/architecture.md,code:docs/vision-and-architecture.md,code:docs/specs/036-slim-cleanup-and-mcp-intake.md | A:- | S:P0-A（T05减负清理与极简模型设置）已完成待合入，下一步为P0-B（T06最小MCP）；过P0真实作品闸门前不提前雕T07车厢视图，保留锁屏与X联调缺口。
+progress.md[SG6S]: F:记录各模块交付状态、028-035 与 T01-T04 合入现状、036 P0-A 完成与 P0-B 待办队列及真机待验缺口 | R:code:docs/architecture.md,code:docs/vision-and-architecture.md,code:docs/specs/036-slim-cleanup-and-mcp-intake.md | A:- | S:P0-A（T05减负、详情页排版/OCR分段与多协议模型抽屉）已在feat/036-p0a-slim-cleanup完成待合入，下一步P0-B（T06最小MCP）；过P0闸门前不提前雕T07车厢视图，保留锁屏与X联调缺口。
 vision-and-architecture.md[SB7T]: F:确立本地多模态底座与外部 Agent 记忆层定位、四条防走偏红线、无字搜图两步补齐策略及优化后 T01-T12 路线 | R:code:docs/progress.md,code:docs/architecture.md,code:docs/specs/036-slim-cleanup-and-mcp-intake.md | A:- | S:绝不手工画图、绝不自研Agent Loop或第三方插件生态、AI永不静默写树、未过P0闸门不提前雕T07车厢；T08/T11冻结、T12取消，T10仅按真需求做单窗ACP侧栏。
 
 ===/<repository>/docs/references/===
@@ -74,7 +74,7 @@ refto-spec.md[SU5M]: F:Refto.app 静态架构解析与运行态 UI 像素测量�
 033-tags-and-search.md[SB7T]: F:定义扁平个人标签、属性过滤、已标与相关素材、建议及保存搜索规格 | R:code:docs/specs/035-smart-tag-groups.md,code:internal/facade/discovery.go | A:- | S:已于505a9b5合入main；多井号取交集，候选不计作正式标签，组合集合交由035规则组，不引入标签继承。
 034-work-reuse.md[SB7T]: F:规定 T04 手动收稿、选稿精选、跨文件版本、接续导出验收及 2027-01-02 路线纠偏后的演进边界 | R:code:docs/architecture.md,code:docs/specs/036-slim-cleanup-and-mcp-intake.md,code:frontend/src/components/WorkDialog.vue,code:internal/ui/ingest.go | A:- | S:无需采用稿即可保存过程；内部主库资产暂无法拖入模态弹窗；已废弃自由画布与手工拉线，改为036 MCP 3秒确认写入+T07纯数据自动渲染车厢视图。
 035-smart-tag-groups.md[SB7T]: F:规定保存搜索中的全部包含、任一包含和排除标签条件及验收 | R:code:frontend/src/components/TagAndRuleDialogs.vue,code:internal/ui/preferences.go,code:internal/facade/discovery.go | A:- | S:复用 SmartView，不新增数据库迁移。原子标签保持扁平，组合规则不写入资产。
-036-slim-cleanup-and-mcp-intake.md[SB8T]: F:定义 P0-A（T05 减负清理与极简模型设置，已完成待合入）与 P0-B（T06 6 工具本地 MCP、3 秒确认收稿流、两套 Skill 与画面短描述）执行规格 | R:code:docs/vision-and-architecture.md,code:docs/architecture.md,code:internal/core/bridge/server.go,code:internal/core/work.go,code:internal/core/ai.go | A:- | S:P0-A已移除AI三动作/规则试跑/分诊重温但不改V6 item_triage冻结DDL且保留收藏自动标题概要；P0-B复用回环桥接与只读SQLite，严禁静默写树，收稿附15-30字visual_caption进FTS5，须真实库跑通3-5次才过闸门进T07。
+036-slim-cleanup-and-mcp-intake.md[SB8T]: F:定义 P0-A（T05 减负清理与极简多协议模型设置，已完成待合入）与 P0-B（T06 6 工具本地 MCP、3 秒确认收稿流、两套 Skill 与画面短描述）执行规格 | R:code:docs/vision-and-architecture.md,code:docs/architecture.md,code:internal/core/bridge/server.go,code:internal/core/work.go,code:internal/core/ai.go | A:- | S:P0-A已移除AI三动作/规则试跑/分诊重温但不改V6 item_triage冻结DDL，保留收藏自动标题概要并收拢为自动识别OpenAI/Anthropic/Ollama与抽屉选模；P0-B复用回环桥接与只读SQLite，严禁静默写树，收稿附15-30字visual_caption进FTS5，须真实库跑通3-5次才过闸门进T07。
 backlog-archetype-classifier.md[SA4T]: F:三大资产原型顺序启发分类草案(待真实库验证) | R:code:docs/vision-and-architecture.md | A:- | S:非实施规格；用户手改锁定优先，图不自动蒸馏
 
 ===/<repository>/internal/core/bridge/===
@@ -154,13 +154,13 @@ MediaFacts.swift[IH7T]: F:通过 ImageIO、Vision 和 AVFoundation 提取图片�
 OCRHelperCLI.swift[EI7T]: F:分派单次请求、常驻协议、自检以及媒体属性读取 | R:code:ocr-helper/Sources/AssetryOCRCore/MediaFacts.swift,code:internal/core/ocrhelper/ocrhelper.go | A:run,serve,dispatch | S:常驻按行解码，响应保留请求标识。media_facts 通过 text 携带编码后的属性，按 mode 区分图片和音视频。
 OCRProtocol.swift[CI6T]: F:定义 Swift 侧 OCRRequest 模型（含 embed 的 mode/text 与常驻关联 id）、protoVersion=2、四类操作常量与错误码及公共文件可读校验，与 Go 侧 ocr_protocol.go 逐字段对齐 | R:code:internal/core/ocrhelper/ocr_protocol.go | A:OCRRequest, OCRProtocol | S:JSON 字段（op/path/out/id/mode/text）与错误码锁定须与 Go 侧同步；ping/embed 文本模式允许省略 path 保持向后兼容；checkReadableFile 供 OCR/缩略图/图片嵌入共用
 ThumbnailGenerator.swift[IH7S]: F:调用 Quick Look 生成缩略图，裁文档空白、缩放并原子写入 JPEG | R:code:ocr-helper/Sources/AssetryOCRHelper/main.swift,code:ocr-helper/Sources/AssetryOCRCore/OCRHelperCLI.swift | A:generateJPEG | S:默认长边 512 像素。常规位图解码失败不以图标代替，其他格式可再试图标。仅指定文档格式尝试裁边。
-VisionOCRRecognizer.swift[IH7T]: F:封装 macOS Apple Vision VNRecognizeTextRequest 端侧中英混排精准识字并定义兼容 --serve 与 embed 的标准 OCRResponse（含 id/proto/pid/vector/dim/model_key） | R:code:ocr-helper/Sources/AssetryOCRCore/OCRProtocol.swift, code:ocr-helper/Sources/AssetryOCRCore/Embedder.swift | A:OCRResponse, VisionOCRRecognizer | S:使用 accurate 模式与 zh-Hans/en-US 零模型下载；非 embed/单次字段为 nil 自动省略不破坏旧契约；经 OCRProtocol.checkReadableFile 校验普通文件，解码失败报 decode_failed、无字返 no_text
+VisionOCRRecognizer.swift[IH7M]: F:封装 Apple Vision 端侧中英混排识字、基于 boundingBox 的段落二次排版（OCRTextBlock/reflowBlocks）与标准 OCRResponse | R:code:ocr-helper/Sources/AssetryOCRCore/OCRProtocol.swift,code:ocr-helper/Sources/AssetryOCRCore/Embedder.swift | A:OCRResponse,OCRTextBlock,VisionOCRRecognizer | S:使用accurate与zh-Hans/en-US零模型下载；非embed字段为nil自动省略保兼容；reflowBlocks按左下原点坐标同行拼接并合并段内折行、保留段距/字号/缩进/列表边界，解码失败报decode_failed、无字返no_text。
 
 ===/<repository>/ocr-helper/Sources/AssetryOCRHelper/===
 main.swift[EI6T]: F:分派照片预览、实况配对与文档预览命令，其余转交识别进程入口 | R:code:ocr-helper/Sources/AssetryOCRCore/ThumbnailGenerator.swift,code:internal/facade/photo.go | A:AssetryOCRHelperCLI,--photo-preview,--photo-pair,--doc-preview | S:文档按 640 点两倍缩放，预览图最长边 2048 像素，拍摄信息不含定位，实况配对核验媒体标识。
 
 ===/<repository>/ocr-helper/Tests/AssetryOCRHelperTests/===
-OCRHelperTests.swift[TQ6L]: F:用真实渲染图片与进程管道验证识字、嵌入、缩略图、媒体尺寸和常驻协议 | R:code:ocr-helper/Sources/AssetryOCRCore/OCRHelperCLI.swift,code:ocr-helper/Sources/AssetryOCRCore/MediaFacts.swift | A:- | S:启动子进程的套件串行运行并限制五秒。媒体测试解析 text 中的 JSON，检查 640×180 和分类字段。
+OCRHelperTests.swift[TQ6L]: F:用真实渲染图片、合成几何块与进程管道验证识字、OCR 段落二次排版、嵌入、缩略图、媒体尺寸和常驻协议 | R:code:ocr-helper/Sources/AssetryOCRCore/OCRHelperCLI.swift,code:ocr-helper/Sources/AssetryOCRCore/MediaFacts.swift,code:ocr-helper/Sources/AssetryOCRCore/VisionOCRRecognizer.swift | A:- | S:启动子进程的套件串行运行并限制五秒；媒体测试校验640×180与分类字段，排版单测覆盖中英折行合并、同行拼接、缩进归位与列表保留。
 ThumbnailSizeTests.swift[TH5T]: F:用真实大图检验默认缩略图目标、输出尺寸与 JPEG 体积 | R:code:ocr-helper/Sources/AssetryOCRCore/ThumbnailGenerator.swift | A:- | S:2048×1536 夹具生成结果须能解码，长边不超过512像素且体积小于128 KiB
 
 ===/<repository>/scripts/===
@@ -210,7 +210,7 @@ DocumentPreview.vue[AU6S]: F:展示 PDF、幻灯片和结构化文档，支持�
 GalleryView.vue[AU7M]: F:组织画廊多视图、可见图像加载、媒体角标、视频预览和选取拖动 | R:code:frontend/src/composables/useHeldImage.ts,code:frontend/src/utils/gridLayout.ts,code:frontend/src/styles/ds/components.css | A:- | S:缺失标记优先于格式，窄卡压缩角标内距。格式依赖真实媒体和扩展名。缩略图通过保留旧图的加载器处理。
 IconSvg.vue[CU5T]: F:渲染 Kubai 图标及独立品牌符号并绑定动效 | R:code:frontend/src/icons/data.ts,code:frontend/src/icons/motion.ts | A:- | S:框至少24px，实际图形按指定尺寸选线宽，遮罩标识按实例隔离。
 IconTooltipHost.vue[CU5T]: F:委托图标提示定位、键盘焦点提示和原生覆盖层同步 | R:code:frontend/src/api/client.ts,code:frontend/src/App.vue | A:- | S:显式方向优先，独立栏默认向右。隐藏或卸载须清除已发送的原生提示。
-InspectorPanel.vue[AU7L]: F:组织素材预览、版本与作品操作、重命名、标签排序、AI 概要及关联资料 | R:code:frontend/src/utils/tagRank.ts,code:frontend/src/composables/useSnapshot.ts,code:frontend/src/components/AssetVersionStrip.vue | A:- | S:展示版按零号读取，作品修订影响版本栏实例。收藏和截屏不提供作品入口。已有标签可切换增减。
+InspectorPanel.vue[AU7L]: F:组织素材预览、合并元信息、两行折叠标签、单行悬停备注、OCR 段落排版、版本作品与关联资料 | R:code:frontend/src/utils/tagRank.ts,code:frontend/src/utils/ocrFormat.ts,code:frontend/src/composables/useSnapshot.ts,code:frontend/src/components/AssetVersionStrip.vue | A:- | S:展示版按零号读取，收藏与截屏无作品入口；标签超两行以offsetTop测量折叠并用三箭头切换，备注用v-show保持label有效且有值收起呈语义蓝，保留field-textarea禁缩放。
 MagneticSlider.vue[CU5T]: F:提供指针捕获拖拽、默认刻度高亮、±3% 磁吸、非拖拽弹簧归位、双击复位与等宽读数的可访问滑杆组件，全量替代原生 range | R:code:frontend/src/utils/magneticSlider.ts | A:- | S:setPointerCapture 捕获拖拽（拖拽期 0ms 跟手、点击/双击/键盘 180ms 弹簧滑位）；滑道两端留 margin-inline:8px 防端点滑球裁切；浅暗双模亮白球配悬停 1.08/拖拽 1.14 缩放与减弱动态降级
 MarkdownPreview.ts[CU5T]: F:将 Markdown 语法树转为 Vue 节点，渲染表格、提示和媒体 | R:code:frontend/src/types/ipc.ts | A:- | S:内部导航与外链打开分别发事件。
 MediaDuration.vue[CU4T]: F:进入可见区域时读取媒体元数据并在卡片右下角展示时长 | R:code:frontend/src/utils/preview.ts,code:frontend/src/styles/ds/components.css | A:- | S:加载结束、失败、离屏或卸载均释放探测资源，空时长不画遮光底。
@@ -224,7 +224,7 @@ PlatformManagerModal.vue[AU6S]: F:管理收藏平台分组、启用、自定义�
 PluginSlotHost.vue[AU7T]: F:在 Vue 3 主窗内占位测量插件槽裁剪矩形与继承圆角，经 rAF 合帧上报原生 Untrusted WebView，支持模态抑制与失活收起 | R:code:frontend/src/api/client.ts,code:frontend/src/utils/pluginSlot.ts,code:internal/ui/plugin_wiring.go | A:- | S:严禁使用 iframe 或出现 assetry-plugin:（verify.sh 强守卫）；flush 模式零边框铺满主舞台；suppressed 为真或卸载时立即上报 visible:false 防压盖弹窗
 PrimaryRail.vue[AU6S]: F:承载主页、资产库、收藏夹、截屏和扩展导航，提供刷新与设置入口 | R:code:frontend/src/App.vue,code:frontend/src/components/IconSvg.vue,code:frontend/src/styles/ds/tokens.css | A:RailSection | S:固定槽不随移出、失焦和 Esc 收起，无页面时解除固定。设置打开时撤下扩展选中态。投影留在遮罩外，减弱或暂停动效时直接展开。
 ScreenshotCleanupModal.vue[AU6S]: F:按清理规则预览过期截屏数量、体积、跳过情况与明细，确认后调用废纸篓清理并通知刷新 | R:code:frontend/src/api/client.ts,code:frontend/src/utils/screenshotCleanup.ts,code:frontend/src/utils/dialog.ts | A:- | S:无规则时默认六个月，按天的规则将月份提示设为零并传截止毫秒。预览用序号过滤晚到结果，只读、运行中或无候选时禁止清理。
-SettingsModal.vue[AU7M]: F:管理设置导航、外观、挂线、插件、极简模型连接与收藏自动摘要及语义搜索偏好 | R:code:frontend/src/api/client.ts,code:frontend/src/utils/pluginSlot.ts,code:frontend/src/styles/ds/tokens.css | A:- | S:模型区仅保留单连接（Base URL/API Key/默认模型/超时）、收藏自动摘要与可选外部嵌入，保存时保留历史额外提供方密钥。启用需授权插件先确认，卸载前提交偏好。
+SettingsModal.vue[AU7L]: F:管理设置导航、外观、挂线、插件、极简多协议模型连接与可展开默认模型抽屉、收藏自动摘要及语义搜索偏好 | R:code:frontend/src/api/client.ts,code:frontend/src/utils/pluginSlot.ts,code:frontend/src/styles/ds/tokens.css | A:- | S:无覆盖预设按钮，API Key明暗切换与抽屉用sibling label避嵌套button，关闭或切页复位显密；测试连通拉取模型开抽屉且404/405时回退连通测试，保存保留历史额外提供方密钥。
 SidebarNav.vue[AU7L]: F:管理次级导航、未整理挂线、去重、递归挂载、规则组与标签、平台及截屏清理 | R:code:frontend/src/components/SidebarTreeBranch.vue,code:frontend/src/App.vue,code:frontend/src/styles/ds/tokens.css | A:- | S:挂载投放限可写库中的在线可写目录，离线保留文字状态。仅单个标签且允许探索时展示相关素材切换。空规则列表隐藏。
 SidebarTreeBranch.vue[AU6T]: F:递归呈现挂载子目录与计数，转交路径选择、展开和键盘操作 | R:code:frontend/src/components/SidebarNav.vue,code:frontend/src/utils/drawerTree.ts | A:- | S:子行需自行声明局部标签、计数和连接线样式，选中底色与父行共享令牌。
 SimilarItemsSection.vue[AU5T]: F:按需加载检查器相似推荐并渲染缩略网格与模糊占位 | R:code:frontend/src/api/client.ts,code:frontend/src/composables/useHeldImage.ts | A:- | S:默认折叠，展开延时 280ms 请求。折叠或切换条目丢弃过期响应，失败保留占位且禁用原生图片拖动
@@ -254,6 +254,7 @@ hybridSearch.ts[KU5T]: F:纯函数实现两段式混合检索状态机（120ms �
 magneticSlider.ts[KU4T]: F:提供零 DOM 依赖的磁吸滑杆数值钳制、百分比换算、默认点 ±3% 磁吸归位、默认档命中判定、指针坐标映射、键盘步进及 1800ms 复制维持常量 | R:code:frontend/src/components/MagneticSlider.vue, code:frontend/src/components/CopyMorphButton.vue | A:MagneticRangeOptions, snapToDefaultValue, isAtDefaultValue, valueFromPointerX, stepSliderValue, COPY_MORPH_HOLD_MS | S:snapToDefaultValue 在 ±3% 容差内先磁吸默认值再舍入步长，isAtDefaultValue 按步长四分之一容差判定刻度高亮，供单测直接覆盖
 menuSafeTriangle.ts[KU5T]: F:纯函数实现桌面端多级菜单安全三角区几何判定、子菜单防越界自动翻转定位及开启 120ms/关闭 280ms 延时常量 | R:code:frontend/src/components/ContextMenu.vue | A:SUBMENU_OPEN_DELAY_MS, SUBMENU_CLOSE_DELAY_MS, isPointInTriangle, isPointInRect, isMovingTowardSubmenu, computeSubmenuPosition | S:零 DOM 依赖供 node:test 直接覆盖；叉积判定兼容顺逆时针三角形顶点，边缘带 8px 容差；右侧空间不足自动翻至左侧并按 8px 视口边距钳制
 modelCards.ts[KP5T]: F:缓存三维模型卡面首帧并串行调度绘制 | R:code:frontend/src/components/ModelPreview.vue | A:modelFrame,rememberFrame,queueModelCard | S:按字符串总长度十二兆和八十项双限淘汰。Blender 独立排队，已取消任务不绘制，失败不阻断后续。
+ocrFormat.ts[KU5T]: F:将 OCR 识别文本按中文无缝、英文补空格与断词连字符规则合并段内视觉折行并保留标题、分段与列表结构 | R:code:frontend/src/components/InspectorPanel.vue | A:formatOCRParagraphs | S:纯函数零DOM依赖供展示层实时排版与单测覆盖，保留显式空行、冒号换行与列表项边界不误合并。
 pager.ts[KU5T]: F:规划刷新窗口与分页大小，去重追加并判断续页条件 | R:code:frontend/src/composables/useSearchState.ts | A:refreshPageSizes,visibleRefreshWindow,appendDedup,hasNextPage | S:超出单页上限时拆分刷新请求。
 pluginSlot.ts[CU5T]: F:裁剪插件槽位置并匹配侧栏、挂载视图和检查器入口 | R:code:frontend/src/components/PluginSlotHost.vue | A:clampSlotRect,mergeCornerRadii,slotVisible,matchMountViews,pluginNeedsApproval | S:只有贴合祖先的角才合并外层圆角。
 preview.ts[CU6T]: F:分派文件预览，限量读取媒体，验证实况配对，共享模型转换并适配幻灯片尺寸 | R:code:frontend/src/components/ModelPreview.vue,code:frontend/src/components/PhotoPreview.vue | A:previewFamily,readPreview,pairedURL,ensureModelNormals,readBlend,fitSlide | S:响应长度与实际字节均检查。仅补缺失法线。最后一个使用者退出后延迟 350 毫秒取消转换。
@@ -339,7 +340,7 @@ report.typ[SG3S]: F:读取 data.json 渲染 A4 竞品对比报告的 Typst 模�
 repos-full.json[FG3M]: F:全量开源竞品调研的项目清单，声明 38 个仓库的分组、类型、平台与核心能力，不设 Stars 门槛 | R:code:docs/references/survey-2026-12/data.json | A:- | S:含 Droppy 共 38 项，比 data.json 的 37 项多一项，改动须同步核对
 
 ===/<repository>/frontend/src/icons/===
-data.ts[CU5T]: F:提供 Kubai 图形、动效描述和线宽选择 | R:code:frontend/src/components/IconSvg.vue | A:KUBAI_ICONS,KubaiIconName,resolveIconWeight | S:16及以下用1.5，23及以上用2.25，其余用2。
+data.ts[CU5T]: F:提供 Kubai 线性图标（含 eye-off 与三叠折叠箭头）、动效描述与三档线宽选择 | R:code:frontend/src/components/IconSvg.vue | A:KUBAI_ICONS,KubaiIconName,resolveIconWeight | S:16及以下用1.5，23及以上用2.25，其余用2；logo单独保留不入表。
 motion.ts[CU5S]: F:实现 SVG 路径分组与悬停动效插值、停止及复原 | R:code:frontend/src/components/IconSvg.vue | A:attach,MotionHandle,MotionSpec | S:减少动态效果时禁用动效。
 
 ===/<repository>/internal/plugin/builtin/diary/===
@@ -352,21 +353,21 @@ style.css[FU5S]: F:定义内置日记的周历、编辑区、待办列表与错�
 treeSamples.ts[TU4T]: F:创建可回看的组会流程、开发经验、离线记录和三百二十份分级配色示例 | R:code:frontend/src/utils/assetTree.ts,code:frontend/src/mocks/TreeLab.vue | A:treeSamples | S:仅供原型演示，离线记录刻意保留空快照正文
 
 ===/<repository>/internal/core/ai/===
-client.go[IN8L]: F:对接 OpenAI 兼容接口的连通测试、聊天、标题摘要、模型列表和向量请求，控制代理与回环安全 | R:code:internal/core/ai/settings.go | A:TestConnection,SummarizeTitleAndSummary,CompleteChat,ListModels,CreateEmbedding,IsLoopbackBaseURL | S:读取响应时比字节上限多读一字节以判超限，公网拒内网地址、回环地址走独立判定。
-settings.go[FC7L]: F:读写模型设置、归一化提供方与默认聊天模型解析、校验确定性规则字段并构造请求端点 | R:code:internal/core/appconfig/configfile.go | A:LoadAIConfig,SaveAIConfig,LoadAISettings,SaveAISettings,ResolveDefaultChatConfig,BuildEmbeddingsURL | S:仅保留 title_summary 与 embedding 两类绑定；兼容加载历史 v1/v2 配置并忽略旧 rules 字段，高于当前支持版本拒绝读取与覆盖。
+client.go[IN8L]: F:自动识别 OpenAI 兼容、Anthropic 原生与本机 Ollama 接口，执行连通测试、对话摘要、模型列表和向量请求及代理回环安全守卫 | R:code:internal/core/ai/settings.go | A:TestConnection,SummarizeTitleAndSummary,CompleteChat,ListModels,CreateEmbedding,IsLoopbackBaseURL | S:仅HTTP 404/405触发端点回退，Anthropic走x-api-key与anthropic-version=/v1/messages，鉴权错含特征词时回退重试；跨Host重定向同时剥离Authorization与x-api-key，响应超上限加一字节即拒。
+settings.go[FC7L]: F:读写模型设置、归一化提供方与默认模型、按 URL/Key 识别 Anthropic/Ollama/OpenAI 候选端点并校验确定性规则字段 | R:code:internal/core/appconfig/configfile.go | A:LoadAIConfig,SaveAIConfig,LoadAISettings,SaveAISettings,ResolveDefaultChatConfig,ValidateAIBaseURL | S:仅保留title_summary与embedding绑定；兼容v1/v2配置并忽略旧rules，高于支持版本拒读拒覆盖；Anthropic由域名/messages或sk-ant-判定，Ollama回环裸地址按/v1/models→/models→/api/tags顺序探测。
 
 ===/<repository>/internal/core/ocrhelper/===
 ocrhelper.go[IR8L]: F:封装 Swift 辅助进程协议、工作池、优先队列、超时和兼容回退 | R:- | A:OCRRequest,OCRHelperResult,Pool,PoolOptions,WithHighPriority | S:常驻服务启动遇到退出码2时切换兼容模式。高优先级由请求上下文携带。
 
 ===/<repository>/frontend/dist/assets/===
-GLTFLoader-8RFUpLjD.js[OV2T]: F:解析 glTF 场景及资源的按需构建分包 | R:code:frontend/src/components/ModelPreview.vue | A:GLTFLoader | S:随模型预览分包构建。
-ModelPreview-Cr8npPaG.js[OV2L]: F:打包三维模型预览和按需加载的格式解析器入口 | R:code:frontend/src/components/ModelPreview.vue | A:- | S:与入口和各模型加载器按同批哈希引用。
+GLTFLoader-1KyBVlPP.js[OV2T]: F:解析 glTF 场景及资源的按需构建分包 | R:code:frontend/src/components/ModelPreview.vue | A:GLTFLoader | S:随模型预览分包按需构建并引用同批产物。
+ModelPreview-CUrbjSn2.js[OV2L]: F:打包三维模型预览和按需加载的格式解析器入口 | R:code:frontend/src/components/ModelPreview.vue | A:- | S:与入口及各模型加载器按同批哈希引用。
 ModelPreview-xMsqkqHC.css[OV2T]: F:提供模型预览分包的画布布局、加载动画和模式按钮样式 | R:code:frontend/src/components/ModelPreview.vue | A:- | S:由构建生成。
-OBJLoader-BDOFycaT.js[OV2T]: F:按需解析 OBJ 模型与顶点数据 | R:code:frontend/src/components/ModelPreview.vue | A:OBJLoader | S:由前端构建生成。
-STLLoader-DFiUSGwR.js[OV2T]: F:按需解析 STL 几何数据 | R:code:frontend/src/components/ModelPreview.vue | A:STLLoader | S:引用同批模型分包。
+OBJLoader-f3T4e4F9.js[OV2T]: F:按需解析 OBJ 模型与顶点数据 | R:code:frontend/src/components/ModelPreview.vue | A:OBJLoader | S:由前端构建按需生成并引用同批产物。
+STLLoader-DAB-32o9.js[OV2T]: F:按需解析 STL 几何数据 | R:code:frontend/src/components/ModelPreview.vue | A:STLLoader | S:引用同批模型分包。
 browser-nGFRzWMy.js[OV2T]: F:提供浏览器端压缩文档解包与字节转换 | R:code:frontend/src/utils/documents.ts | A:inflateSync,strFromU8,unzipSync | S:由文档解析器限制提取范围
-index-B7rVEFl4.js[OV3T]: F:打包 Vue 主窗、导航与扩展、检索规则、画廊、极简模型设置与预览分包入口 | R:code:frontend/src/App.vue,code:frontend/dist/index.html | A:- | S:更新后须重编主程序以嵌入。
-index-MjCHhnMS.css[OV2T]: F:打包本地字体、Pond 令牌、独立栏与各视图样式 | R:code:frontend/dist/index.html | A:- | S:随前端自动构建。
+index-2VRMdMTp.css[OV2T]: F:打包本地字体、Pond 令牌、独立栏与各视图样式 | R:code:frontend/dist/index.html | A:- | S:随前端构建自动生成。
+index-u3IlncNF.js[OV3T]: F:打包 Vue 主窗、导航与扩展、检索规则、画廊、精简详情页、极简模型抽屉与预览分包入口 | R:code:frontend/src/App.vue,code:frontend/dist/index.html | A:- | S:更新后须重编主程序以嵌入。
 pdf-DwFNQ7fH.js[OV2T]: F:打包 PDF 文档读取、文本提取和画布渲染接口 | R:code:frontend/src/components/DocumentPreview.vue | A:getDocument,GlobalWorkerOptions | S:工作线程地址由文档组件指定
 pdf.worker.min-Bv8u2HKX.js[OV2T]: F:导出当前构建的 PDF 工作线程模块地址 | R:code:frontend/src/components/DocumentPreview.vue | A:default | S:按模块位置解析相对地址
 slides-CPIQSsf1.js[OV2T]: F:按需加载幻灯片组合坐标变换、开放路径与版面绘制逻辑 | R:code:frontend/src/utils/slides.ts | A:groupSpace,makeSlide,slidePath | S:由文档解析器加载
